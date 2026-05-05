@@ -1,7 +1,14 @@
-import { ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service";
 import type { CreateEventDto } from "./dto/create-event.dto";
 import type { UpdateEventDto } from "./dto/update-event.dto";
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
 
 function isISODate(s: string) {
   return /^\d{4}-\d{2}-\d{2}$/.test(String(s || ""));
@@ -18,159 +25,178 @@ function normalizeDateLabel(input: string) {
   if (!s) return s;
   if (isISODate(s)) return s;
   if (isBRDate(s)) return brToISO(s);
-  return s; // se vier diferente, salva como veio (ou você pode bloquear)
+  return s;
 }
-
 function toStringOrNull(v: any) {
   const s = String(v ?? "").trim();
   return s ? s : null;
 }
-
-function uniqStrings(arr: any) {
-  return Array.from(new Set((Array.isArray(arr) ? arr : []).map((x) => String(x)).filter(Boolean)));
+function uniqStrings(arr: any): string[] {
+  return Array.from(
+    new Set((Array.isArray(arr) ? arr : []).map((x) => String(x)).filter(Boolean)),
+  );
 }
+
+function findUserInBlocks(blocks: any, userId: string): string | null {
+  if (!Array.isArray(blocks)) return null;
+  for (const block of blocks) {
+    const people = Array.isArray(block?.people) ? block.people : [];
+    for (const person of people) {
+      if (String(person?.userId || "") === userId) {
+        return String(person?.role || block?.title || "Participante").trim();
+      }
+    }
+  }
+  return null;
+}
+
+// ─── Service ──────────────────────────────────────────────────────────────────
 
 @Injectable()
 export class EventsService {
-  constructor(private prisma: PrismaService) { }
+  constructor(private prisma: PrismaService) {}
+
+  // ── Guards ───────────────────────────────────────────────────────────────────
 
   private async assertChurchMemberActive(churchId: string, userId: string) {
     const member = await this.prisma.churchMember.findFirst({
       where: { churchId, userId, status: "ACTIVE" },
-      select: { id: true, role: true, status: true },
+      select: { id: true, role: true },
     });
     if (!member) throw new ForbiddenException("Você não é membro ativo desta igreja.");
     return member;
   }
 
-  private async assertMinistriesBelongToChurch(churchId: string, ministryIds: string[]) {
-    if (ministryIds.length === 0) return [];
+  private async assertCanManageEvent(churchId: string, userId: string) {
+    const member = await this.prisma.churchMember.findFirst({
+      where: { churchId, userId, status: "ACTIVE" },
+      select: { role: true },
+    });
+    if (!member) throw new ForbiddenException("Você não é membro ativo desta igreja.");
+    if (!["OWNER", "ADMIN", "LEADER"].includes(member.role)) {
+      throw new ForbiddenException("Você não tem permissão para gerenciar eventos.");
+    }
+  }
 
+  private async assertMinistriesBelongToChurch(churchId: string, ministryIds: string[]) {
+    if (!ministryIds.length) return [];
     const found = await this.prisma.ministry.findMany({
       where: { id: { in: ministryIds }, churchId },
       select: { id: true, name: true, color: true, icon: true, description: true },
     });
-
     if (found.length !== ministryIds.length) {
       throw new ForbiddenException("Um ou mais ministérios não pertencem a esta igreja.");
     }
-
     return found;
   }
 
-  /**
-   * ✅ Garante que todos os userIds em excludedUserIds pertencem a PELO MENOS
-   * um dos ministérios selecionados do evento (evita excluir alguém “de fora”).
-   */
-  private async assertExcludedUsersBelongToSelectedMinistries(
-    churchId: string,
-    ministryIds: string[],
-    excludedUserIds: string[]
-  ) {
-    if (excludedUserIds.length === 0) return;
+  // ── Visibility ────────────────────────────────────────────────────────────────
 
-    // garante ministries na igreja
-    await this.assertMinistriesBelongToChurch(churchId, ministryIds);
-
-    const links = await this.prisma.ministryMember.findMany({
-      where: {
-        ministryId: { in: ministryIds },
-        userId: { in: excludedUserIds },
-      },
-      select: { userId: true },
-      distinct: ["userId"],
-    });
-
-    if (links.length !== excludedUserIds.length) {
-      throw new ForbiddenException(
-        "Há pessoas excluídas que não pertencem aos ministérios selecionados."
-      );
-    }
+  private normalizeVisibility(raw: any): { mode: "all" | "ministries"; ministryIds: string[] } {
+    if (!raw || typeof raw !== "object") return { mode: "all", ministryIds: [] };
+    const mode = raw?.mode === "ministries" ? "ministries" : "all";
+    const mins = Array.isArray(raw?.ministries) ? raw.ministries : [];
+    return { mode, ministryIds: uniqStrings(mins.map((m: any) => m?.id)) };
   }
 
-  async createEvent(churchId: string, userId: string, dto: CreateEventDto) {
-    if (!userId) throw new ForbiddenException("Usuário não autenticado.");
-    await this.assertChurchMemberActive(churchId, userId);
-
-    const title = String(dto?.title || "").trim();
-    if (!title) throw new ForbiddenException("Título é obrigatório.");
-
-    const ministriesInput = Array.isArray(dto?.ministries) ? dto.ministries : [];
-    const ministryIds = uniqStrings(ministriesInput.map((m) => m?.id));
-
-    if (ministryIds.length === 0) throw new ForbiddenException("Selecione pelo menos 1 ministério.");
-
-    // valida se os ministérios são da igreja
-    await this.assertMinistriesBelongToChurch(churchId, ministryIds);
-
-    // ✅ NOVO: excluídos do evento
-    const excludedUserIds = uniqStrings(dto?.excludedUserIds);
-    await this.assertExcludedUsersBelongToSelectedMinistries(churchId, ministryIds, excludedUserIds);
-
-    const dataToSave = {
-      churchId,
-      title,
-      description: toStringOrNull(dto?.description),
-
-      dateLabel: normalizeDateLabel(String(dto?.dateLabel || "")),
-      timeLabel: toStringOrNull(dto?.timeLabel),
-
-      location: toStringOrNull(dto?.location),
-
-      coverImageUrl: toStringOrNull(dto?.coverImageUrl),
-      galleryUrls: Array.isArray(dto?.galleryUrls) ? dto.galleryUrls.filter(Boolean) : [],
-
-      blocks: dto?.blocks ?? null,
-      visibility: dto?.visibility ?? null,
-
-      // ✅ NOVO
-      excludedUserIds,
-
-      createdById: userId,
-
-      ministries: {
-        create: ministryIds.map((ministryId) => ({ ministryId })),
-      },
-    };
-
-    // eslint-disable-next-line no-console
-    console.log("✅ PRISMA EVENT CREATE dataToSave =>", JSON.stringify(dataToSave, null, 2));
-
-    const created = await this.prisma.event.create({
-      data: dataToSave,
-      include: {
-        ministries: { include: { ministry: true } },
-      },
+  private async getUserMinistryIds(churchId: string, userId: string): Promise<string[]> {
+    const rows = await this.prisma.ministryMember.findMany({
+      where: { userId, ministry: { churchId } },
+      select: { ministryId: true },
     });
+    return rows.map((r) => r.ministryId);
+  }
 
+  private canUserSeeEvent(userMinistryIds: string[], evVisibility: any): boolean {
+    const v = this.normalizeVisibility(evVisibility);
+    if (v.mode === "all") return true;
+    if (!v.ministryIds.length) return false;
+    const set = new Set(userMinistryIds);
+    return v.ministryIds.some((id) => set.has(id));
+  }
+
+  // ── Map ───────────────────────────────────────────────────────────────────────
+
+  private mapEvent(ev: any) {
     return {
-      id: created.id,
-      churchId: created.churchId,
-      title: created.title,
-      description: created.description,
-      dateLabel: created.dateLabel,
-      timeLabel: created.timeLabel,
-      location: created.location,
-      coverImageUrl: created.coverImageUrl,
-      galleryUrls: created.galleryUrls,
-      blocks: created.blocks,
-      visibility: created.visibility,
-
-      // ✅ NOVO
-      excludedUserIds: created.excludedUserIds,
-
-      createdById: created.createdById,
-      createdAt: created.createdAt,
-      updatedAt: created.updatedAt,
-
-      ministries: created.ministries.map((x) => ({
+      id: ev.id,
+      churchId: ev.churchId,
+      title: ev.title,
+      description: ev.description,
+      dateLabel: ev.dateLabel,
+      timeLabel: ev.timeLabel,
+      location: ev.location,
+      coverImageUrl: ev.coverImageUrl,
+      galleryUrls: ev.galleryUrls,
+      blocks: ev.blocks,
+      visibility: ev.visibility,
+      excludedUserIds: ev.excludedUserIds,
+      createdById: ev.createdById,
+      createdAt: ev.createdAt,
+      updatedAt: ev.updatedAt,
+      ministries: (ev.ministries ?? []).map((x: any) => ({
         id: x.ministry.id,
         name: x.ministry.name,
         color: x.ministry.color,
         icon: x.ministry.icon,
         description: x.ministry.description,
       })),
+      assignments: (ev.assignments ?? []).map((a: any) => ({
+        id: a.id,
+        memberId: a.memberId,
+        userId: a.userId ?? null,
+        memberName: a.member?.fullName ?? null,
+        memberPhoto: a.member?.photoUrl ?? null,
+        roleName: a.roleName,
+        status: a.status,
+        notes: a.notes ?? null,
+      })),
     };
+  }
+
+  private get eventInclude() {
+    return {
+      ministries: { include: { ministry: true } },
+      assignments: {
+        include: { member: { select: { fullName: true, photoUrl: true } } },
+      },
+    };
+  }
+
+  // ── CRUD ──────────────────────────────────────────────────────────────────────
+
+  async createEvent(churchId: string, userId: string, dto: CreateEventDto) {
+    if (!userId) throw new ForbiddenException("Usuário não autenticado.");
+    await this.assertCanManageEvent(churchId, userId);
+
+    const title = String(dto?.title || "").trim();
+    if (!title) throw new BadRequestException("Título é obrigatório.");
+
+    const ministriesInput = Array.isArray(dto?.ministries) ? dto.ministries : [];
+    const ministryIds = uniqStrings(ministriesInput.map((m) => m?.id));
+    if (!ministryIds.length) throw new BadRequestException("Selecione pelo menos 1 ministério.");
+    await this.assertMinistriesBelongToChurch(churchId, ministryIds);
+
+    const created = await this.prisma.event.create({
+      data: {
+        churchId,
+        title,
+        description: toStringOrNull(dto?.description),
+        dateLabel: normalizeDateLabel(String(dto?.dateLabel || "")),
+        timeLabel: toStringOrNull(dto?.timeLabel),
+        location: toStringOrNull(dto?.location),
+        coverImageUrl: toStringOrNull(dto?.coverImageUrl),
+        galleryUrls: Array.isArray(dto?.galleryUrls) ? dto.galleryUrls.filter(Boolean) : [],
+        blocks: dto?.blocks ?? null,
+        visibility: dto?.visibility ?? null,
+        excludedUserIds: uniqStrings(dto?.excludedUserIds),
+        createdById: userId,
+        ministries: { create: ministryIds.map((ministryId) => ({ ministryId })) },
+      },
+      include: this.eventInclude,
+    });
+
+    return this.mapEvent(created);
   }
 
   async getEvent(churchId: string, userId: string, eventId: string) {
@@ -178,143 +204,39 @@ export class EventsService {
     await this.assertChurchMemberActive(churchId, userId);
 
     const ev = await this.prisma.event.findFirst({
-      where: {
-        id: eventId,
-        churchId,
-        OR: [{ excludedUserIds: { isEmpty: true } }, { NOT: { excludedUserIds: { has: userId } } }],
-      },
-      include: {
-        ministries: { include: { ministry: true } },
-      },
+      where: { id: eventId, churchId },
+      include: this.eventInclude,
     });
-
     if (!ev) throw new NotFoundException("Evento não encontrado.");
 
-    // ✅ valida visibilidade
-    const userMinistryIds = await this.getUserMinistryIdsInChurch(churchId, userId);
-    const canSee = this.canUserSeeEvent(userId, userMinistryIds, ev.visibility);
-    if (!canSee) throw new ForbiddenException("Você não tem permissão para ver este evento.");
+    const userMinistryIds = await this.getUserMinistryIds(churchId, userId);
+    if (!this.canUserSeeEvent(userMinistryIds, ev.visibility)) {
+      throw new ForbiddenException("Você não tem permissão para ver este evento.");
+    }
 
-    return {
-      id: ev.id,
-      churchId: ev.churchId,
-      title: ev.title,
-      description: ev.description,
-      dateLabel: ev.dateLabel,
-      timeLabel: ev.timeLabel,
-      location: ev.location,
-      coverImageUrl: ev.coverImageUrl,
-      galleryUrls: ev.galleryUrls,
-      blocks: ev.blocks,
-      visibility: ev.visibility,
-      excludedUserIds: ev.excludedUserIds,
-      createdById: ev.createdById,
-      createdAt: ev.createdAt,
-      updatedAt: ev.updatedAt,
-      ministries: ev.ministries.map((x) => ({
-        id: x.ministry.id,
-        name: x.ministry.name,
-        color: x.ministry.color,
-        icon: x.ministry.icon,
-        description: x.ministry.description,
-      })),
-    };
+    return this.mapEvent(ev);
   }
-
 
   async listEvents(churchId: string, userId: string) {
     if (!userId) throw new ForbiddenException("Usuário não autenticado.");
     await this.assertChurchMemberActive(churchId, userId);
 
-    // 1) ministérios do usuário (1 query)
-    const userMinistryIds = await this.getUserMinistryIdsInChurch(churchId, userId);
+    const userMinistryIds = await this.getUserMinistryIds(churchId, userId);
 
-    // 2) busca eventos com filtro base (church + excluded)
     const rows = await this.prisma.event.findMany({
-      where: {
-        churchId,
-        OR: [{ excludedUserIds: { isEmpty: true } }, { NOT: { excludedUserIds: { has: userId } } }],
-      },
+      where: { churchId },
       orderBy: [{ dateLabel: "asc" }, { createdAt: "desc" }],
-      include: {
-        ministries: { include: { ministry: true } },
-      },
+      include: this.eventInclude,
     });
 
-    // 3) filtra por visibilidade
-    const visibleRows = rows.filter((ev) => this.canUserSeeEvent(userId, userMinistryIds, ev.visibility));
-
-    return visibleRows.map((ev) => ({
-      id: ev.id,
-      churchId: ev.churchId,
-      title: ev.title,
-      description: ev.description,
-      dateLabel: ev.dateLabel,
-      timeLabel: ev.timeLabel,
-      location: ev.location,
-      coverImageUrl: ev.coverImageUrl,
-      galleryUrls: ev.galleryUrls,
-      blocks: ev.blocks,
-      visibility: ev.visibility,
-      excludedUserIds: ev.excludedUserIds,
-      createdById: ev.createdById,
-      createdAt: ev.createdAt,
-      updatedAt: ev.updatedAt,
-      ministries: ev.ministries.map((x) => ({
-        id: x.ministry.id,
-        name: x.ministry.name,
-        color: x.ministry.color,
-        icon: x.ministry.icon,
-        description: x.ministry.description,
-      })),
-    }));
+    return rows
+      .filter((ev) => this.canUserSeeEvent(userMinistryIds, ev.visibility))
+      .map((ev) => this.mapEvent(ev));
   }
-
-
-  private normalizeVisibility(raw: any): { mode: "all" | "ministries"; ministryIds: string[] } {
-    // Se não veio nada, trata como "all"
-    if (!raw || typeof raw !== "object") return { mode: "all", ministryIds: [] };
-
-    const mode = raw?.mode === "ministries" ? "ministries" : "all";
-
-    const mins = Array.isArray(raw?.ministries) ? raw.ministries : [];
-    const ministryIds = uniqStrings(mins.map((m: any) => m?.id));
-
-    return { mode, ministryIds };
-  }
-
-  private async getUserMinistryIdsInChurch(churchId: string, userId: string): Promise<string[]> {
-    const rows = await this.prisma.ministryMember.findMany({
-      where: {
-        userId,
-        ministry: { churchId }, // depende do seu schema; ajuste se necessário
-      },
-      select: { ministryId: true },
-    });
-
-    return rows.map((r) => r.ministryId);
-  }
-
-  private canUserSeeEvent(
-    userId: string,
-    userMinistryIds: string[],
-    evVisibility: any
-  ): boolean {
-    const v = this.normalizeVisibility(evVisibility);
-
-    if (v.mode === "all") return true;
-
-    // mode === "ministries"
-    if (!v.ministryIds.length) return false;
-
-    const userSet = new Set(userMinistryIds);
-    return v.ministryIds.some((id) => userSet.has(id));
-  }
-
 
   async updateEvent(churchId: string, userId: string, eventId: string, dto: UpdateEventDto) {
     if (!userId) throw new ForbiddenException("Usuário não autenticado.");
-    await this.assertChurchMemberActive(churchId, userId);
+    await this.assertCanManageEvent(churchId, userId);
 
     const existing = await this.prisma.event.findFirst({
       where: { id: eventId, churchId },
@@ -324,13 +246,8 @@ export class EventsService {
 
     const ministriesInput = Array.isArray(dto?.ministries) ? dto.ministries : null;
     const ministryIds = ministriesInput ? uniqStrings(ministriesInput.map((m) => m?.id)) : null;
-
-    if (ministryIds && ministryIds.length === 0) {
-      throw new ForbiddenException("Selecione pelo menos 1 ministério.");
-    }
-    if (ministryIds) {
-      await this.assertMinistriesBelongToChurch(churchId, ministryIds);
-    }
+    if (ministryIds?.length === 0) throw new BadRequestException("Selecione pelo menos 1 ministério.");
+    if (ministryIds) await this.assertMinistriesBelongToChurch(churchId, ministryIds);
 
     const dataToSave: any = {
       ...(dto.title !== undefined ? { title: String(dto.title || "").trim() } : {}),
@@ -344,36 +261,11 @@ export class EventsService {
         : {}),
       ...(dto.blocks !== undefined ? { blocks: dto.blocks ?? null } : {}),
       ...(dto.visibility !== undefined ? { visibility: dto.visibility ?? null } : {}),
+      ...(dto.excludedUserIds !== undefined ? { excludedUserIds: uniqStrings(dto.excludedUserIds) } : {}),
     };
 
-    // ✅ NOVO: excludedUserIds (valida contra os ministérios do evento)
-    if (dto.excludedUserIds !== undefined) {
-      const excluded = uniqStrings(dto.excludedUserIds);
-
-      // se o PATCH não mandou ministries, usa as atuais do evento
-      const effectiveMinistryIds =
-        ministryIds ??
-        (
-          await this.prisma.eventMinistry.findMany({
-            where: { eventId },
-            select: { ministryId: true },
-          })
-        ).map((x) => x.ministryId);
-
-      await this.assertExcludedUsersBelongToSelectedMinistries(churchId, effectiveMinistryIds, excluded);
-
-      dataToSave.excludedUserIds = excluded;
-    }
-
-    // eslint-disable-next-line no-console
-    console.log("✅ PRISMA EVENT UPDATE dataToSave =>", JSON.stringify(dataToSave, null, 2));
-
     const result = await this.prisma.$transaction(async (tx) => {
-      await tx.event.update({
-        where: { id: eventId },
-        data: dataToSave,
-      });
-
+      await tx.event.update({ where: { id: eventId }, data: dataToSave });
       if (ministryIds) {
         await tx.eventMinistry.deleteMany({ where: { eventId } });
         await tx.eventMinistry.createMany({
@@ -381,41 +273,185 @@ export class EventsService {
           skipDuplicates: true,
         });
       }
-
-      const full = await tx.event.findFirst({
+      return tx.event.findFirst({
         where: { id: eventId, churchId },
-        include: { ministries: { include: { ministry: true } } },
+        include: this.eventInclude,
+      });
+    });
+
+    return this.mapEvent(result!);
+  }
+
+  // ── getMyAssignments ──────────────────────────────────────────────────────────
+
+  async getMyAssignments(churchId: string, userId: string) {
+    if (!userId) throw new ForbiddenException("Usuário não autenticado.");
+    await this.assertChurchMemberActive(churchId, userId);
+
+    console.log('🟦 [getMyAssignments] START =>', { churchId, userId });
+
+    // 1. Ministérios do usuário nesta igreja
+    const myMinistryLinks = await this.prisma.ministryMember.findMany({
+      where: { userId, ministry: { churchId } },
+      select: {
+        ministryId: true,
+        roleName: true,
+        ministry: { select: { name: true, color: true, icon: true } },
+      },
+    });
+    const myMinistryIds = myMinistryLinks.map((m) => m.ministryId);
+    const ministryRoleMap = new Map(myMinistryLinks.map((m) => [m.ministryId, m.roleName]));
+
+    console.log('🟦 [getMyAssignments] myMinistryLinks =>', JSON.stringify(myMinistryLinks));
+    console.log('🟦 [getMyAssignments] myMinistryIds =>', myMinistryIds);
+
+    // 2. Todos os eventos da igreja
+    const events = await this.prisma.event.findMany({
+      where: { churchId },
+      orderBy: [{ dateLabel: "asc" }],
+      include: {
+        ministries: {
+          select: {
+            ministryId: true,
+            ministry: { select: { id: true, name: true, color: true, icon: true } },
+          },
+        },
+      },
+    });
+
+    console.log('🟦 [getMyAssignments] total events =>', events.length);
+    for (const ev of events) {
+      console.log(`  event "${ev.title}" ministryIds =>`, ev.ministries.map(m => m.ministryId));
+    }
+
+    // 3. Assignments já existentes do usuário
+    const existingAssignments = await this.prisma.eventAssignment.findMany({
+      where: { userId, event: { churchId } },
+      select: { eventId: true, status: true, notes: true, roleName: true, id: true },
+    });
+    const assignmentMap = new Map(existingAssignments.map((a) => [a.eventId, a]));
+
+    console.log('🟦 [getMyAssignments] existingAssignments =>', JSON.stringify(existingAssignments));
+
+    // 4. Match por evento
+    const result: any[] = [];
+
+    for (const event of events) {
+      const eventMinistryIds = event.ministries.map((m) => m.ministryId);
+
+      // Fonte 1: ministério
+      const matchedMinistryId = myMinistryIds.find((id) => eventMinistryIds.includes(id));
+
+      // Fonte 2: blocks
+      const roleFromBlocks = findUserInBlocks(event.blocks, userId);
+
+      console.log(`🟦 [getMyAssignments] event "${event.title}" =>`, {
+        eventMinistryIds,
+        matchedMinistryId: matchedMinistryId ?? null,
+        roleFromBlocks,
       });
 
-      return full!;
+      if (!matchedMinistryId && !roleFromBlocks) continue;
+
+      const roleName =
+        roleFromBlocks ||
+        ministryRoleMap.get(matchedMinistryId!) ||
+        "Participante";
+
+      const ministry = matchedMinistryId
+        ? event.ministries.find((m) => m.ministryId === matchedMinistryId)?.ministry
+        : null;
+
+      const assignment = assignmentMap.get(event.id);
+
+      result.push({
+        eventId: event.id,
+        assignmentId: assignment?.id ?? null,
+        event: {
+          id: event.id,
+          title: event.title,
+          dateLabel: event.dateLabel,
+          timeLabel: event.timeLabel,
+          location: event.location,
+          coverImageUrl: event.coverImageUrl,
+        },
+        roleName,
+        source: roleFromBlocks ? "block" : "ministry",
+        ministry: ministry ?? null,
+        status: assignment?.status ?? "PENDING",
+        notes: assignment?.notes ?? null,
+      });
+    }
+
+    console.log('🟦 [getMyAssignments] RESULT =>', JSON.stringify(result, null, 2));
+
+    return result;
+  }
+
+  // ── confirmAssignment ─────────────────────────────────────────────────────────
+
+  async confirmAssignment(
+    churchId: string,
+    userId: string,
+    eventId: string,
+    dto: { status: "CONFIRMED" | "DECLINED"; notes?: string },
+  ) {
+    if (!userId) throw new ForbiddenException("Usuário não autenticado.");
+    await this.assertChurchMemberActive(churchId, userId);
+
+    if (!["CONFIRMED", "DECLINED"].includes(dto.status)) {
+      throw new BadRequestException('Status deve ser "CONFIRMED" ou "DECLINED".');
+    }
+
+    const event = await this.prisma.event.findFirst({
+      where: { id: eventId, churchId },
+      select: { id: true, blocks: true, ministries: { select: { ministryId: true } } },
+    });
+    if (!event) throw new NotFoundException("Evento não encontrado.");
+
+    const eventMinistryIds = event.ministries.map((m) => m.ministryId);
+    const userMinistries = await this.prisma.ministryMember.findMany({
+      where: { userId, ministryId: { in: eventMinistryIds } },
+      select: { ministryId: true, roleName: true },
+    });
+
+    const roleFromBlocks = findUserInBlocks(event.blocks, userId);
+    const roleFromMinistry = userMinistries[0]?.roleName ?? null;
+    const roleName = roleFromBlocks || roleFromMinistry;
+
+    if (!roleName) {
+      throw new ForbiddenException("Você não está escalado para este evento.");
+    }
+
+    const member = await this.prisma.member.findFirst({
+      where: { churchId, userId },
+      select: { id: true },
+    });
+
+    const memberId = member?.id ?? userId;
+
+    const upserted = await this.prisma.eventAssignment.upsert({
+      where: { eventId_memberId: { eventId, memberId } },
+      create: {
+        eventId,
+        memberId,
+        userId,
+        roleName,
+        status: dto.status,
+        notes: dto.notes ? String(dto.notes).trim() : null,
+      },
+      update: {
+        status: dto.status,
+        notes: dto.notes ? String(dto.notes).trim() : null,
+      },
     });
 
     return {
-      id: result.id,
-      churchId: result.churchId,
-      title: result.title,
-      description: result.description,
-      dateLabel: result.dateLabel,
-      timeLabel: result.timeLabel,
-      location: result.location,
-      coverImageUrl: result.coverImageUrl,
-      galleryUrls: result.galleryUrls,
-      blocks: result.blocks,
-      visibility: result.visibility,
-
-      // ✅ NOVO
-      excludedUserIds: result.excludedUserIds,
-
-      createdById: result.createdById,
-      createdAt: result.createdAt,
-      updatedAt: result.updatedAt,
-      ministries: result.ministries.map((x) => ({
-        id: x.ministry.id,
-        name: x.ministry.name,
-        color: x.ministry.color,
-        icon: x.ministry.icon,
-        description: x.ministry.description,
-      })),
+      assignmentId: upserted.id,
+      eventId,
+      status: upserted.status,
+      roleName: upserted.roleName,
+      notes: upserted.notes,
     };
   }
 }

@@ -8,6 +8,8 @@ datasource db {
   directUrl = env("DIRECT_URL")
 }
 
+// ─── Enums ────────────────────────────────────────────────────────────────────
+
 enum ChurchRole {
   OWNER
   ADMIN
@@ -26,44 +28,57 @@ enum MemberStatus {
   INACTIVE
 }
 
+enum EventAssignmentStatus {
+  PENDING
+  CONFIRMED
+  DECLINED
+}
+
+enum NotificationType {
+  NEWS          // Novo aviso publicado
+  EVENT         // Novo evento criado / atualizado
+  EVENT_INVITE  // Membro escalado em evento
+  CELL_MEETING  // Reunião de célula registrada
+  SCHEDULE      // Escala publicada / atribuição
+  MEMBER_JOIN   // Novo membro aguardando aprovação (admins)
+  SYSTEM        // Mensagens do sistema / church
+}
+
+// ─── Models ───────────────────────────────────────────────────────────────────
+
 model User {
-  id          String   @id @default(cuid())
-  firebaseUid String   @unique
+  id          String  @id @default(cuid())
+  firebaseUid String  @unique
   email       String?
   name        String?
   photoUrl    String?
 
-  // ✅ NOVOS CAMPOS (perfil)
-  phone        String?  @db.VarChar(40)
+  phone        String?   @db.VarChar(40)
   birthday     DateTime?
-  city         String?  @db.VarChar(80)
-  neighborhood String?  @db.VarChar(80)
-  street       String?  @db.VarChar(120)
-  number       String?  @db.VarChar(20)
+  city         String?   @db.VarChar(80)
+  neighborhood String?   @db.VarChar(80)
+  street       String?   @db.VarChar(120)
+  number       String?   @db.VarChar(20)
 
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   activeChurchId String?
   activeChurch   Church? @relation("ActiveChurch", fields: [activeChurchId], references: [id], onDelete: SetNull)
 
-  memberships      ChurchMember[]
-  members          Member[]
-  schedulesCreated Schedule[]     @relation("ScheduleCreatedBy")
-  newsCreated      NewsPost[]     @relation("NewsCreatedBy")
-
-  ministryLinks MinistryMember[]
-  eventsCreated Event[]          @relation("EventCreatedBy")
-
-  cellMeetingsCreated CellMeeting[] @relation("CellMeetingCreatedBy")
+  memberships         ChurchMember[]
+  members             Member[]
+  schedulesCreated    Schedule[]       @relation("ScheduleCreatedBy")
+  newsCreated         NewsPost[]       @relation("NewsCreatedBy")
+  ministryLinks       MinistryMember[]
+  eventsCreated       Event[]          @relation("EventCreatedBy")
+  cellMeetingsCreated CellMeeting[]    @relation("CellMeetingCreatedBy")
+  notifications Notification[] @relation("UserNotifications")
 
   @@index([activeChurchId])
-
-  // ✅ (opcional) índices para busca/relatórios
   @@index([birthday])
   @@index([city, neighborhood])
 }
-
 
 model Church {
   id   String @id @default(cuid())
@@ -91,19 +106,17 @@ model Church {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  activeUsers User[]         @relation("ActiveChurch")
-  members     ChurchMember[]
-  roster      Member[]
-  cells       Cell[]
-  schedules   Schedule[]
-  news        NewsPost[]
-
-  ministries Ministry[]
-  events     Event[]
-
-  // ✅ OPOSTO de CellMeeting.church
+  activeUsers  User[]         @relation("ActiveChurch")
+  members      ChurchMember[]
+  roster       Member[]
+  cells        Cell[]
+  schedules    Schedule[]
+  news         NewsPost[]
+  ministries   Ministry[]
+  events       Event[]
   cellMeetings CellMeeting[]
-
+  notifications Notification[] @relation("ChurchNotifications")
+  
   @@index([isPublic])
   @@index([city, state])
 }
@@ -137,20 +150,18 @@ model Member {
   photoUrl String?
   status   MemberStatus @default(ACTIVE)
 
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
   church Church @relation(fields: [churchId], references: [id], onDelete: Cascade)
   user   User?  @relation(fields: [userId], references: [id], onDelete: SetNull)
 
-  cellLinks   CellMember[]
-  assignments ScheduleAssignment[]
-
-  leaderOfCells     Cell[] @relation("CellLeader")
-  viceLeaderOfCells Cell[] @relation("CellViceLeader")
-
-  // ✅ OPOSTO de CellMeetingPresence.member
-  meetingPresences CellMeetingPresence[]
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  cellLinks         CellMember[]
+  assignments       ScheduleAssignment[]
+  leaderOfCells     Cell[]                @relation("CellLeader")
+  viceLeaderOfCells Cell[]                @relation("CellViceLeader")
+  meetingPresences  CellMeetingPresence[]
+  eventAssignments  EventAssignment[] // ← novo
 
   @@index([churchId])
   @@index([userId])
@@ -180,15 +191,15 @@ model Cell {
   leaderId     String?
   viceLeaderId String?
 
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
   church     Church  @relation(fields: [churchId], references: [id], onDelete: Cascade)
   leader     Member? @relation("CellLeader", fields: [leaderId], references: [id], onDelete: SetNull)
   viceLeader Member? @relation("CellViceLeader", fields: [viceLeaderId], references: [id], onDelete: SetNull)
 
   members  CellMember[]
-  meetings CellMeeting[] // ✅ OPOSTO de CellMeeting.cell
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  meetings CellMeeting[]
 
   @@index([churchId])
   @@index([churchId, city])
@@ -201,10 +212,10 @@ model CellMember {
   cellId   String
   memberId String
 
+  createdAt DateTime @default(now())
+
   cell   Cell   @relation(fields: [cellId], references: [id], onDelete: Cascade)
   member Member @relation(fields: [memberId], references: [id], onDelete: Cascade)
-
-  createdAt DateTime @default(now())
 
   @@unique([cellId, memberId])
   @@index([memberId])
@@ -243,23 +254,58 @@ model ScheduleAssignment {
 }
 
 model NewsPost {
-  id          String   @id @default(cuid())
-  churchId    String
-  title       String
-  content     String
-  coverUrl    String?
-  publishedAt DateTime @default(now())
+  id       String  @id @default(cuid())
+  churchId String
+  title    String
+  content  String
+  coverUrl String?
+  type     String
 
+  active               Boolean   @default(true)
+  targetDepartmentId   String?
+  targetDepartmentName String?
+  expiresAt            DateTime?
+
+  publishedAt DateTime
   createdById String?
-  createdBy   User?   @relation("NewsCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 
-  church Church @relation(fields: [churchId], references: [id], onDelete: Cascade)
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  church    Church @relation(fields: [churchId], references: [id], onDelete: Cascade)
+  createdBy User?  @relation("NewsCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
 
   @@index([churchId])
-  @@index([publishedAt])
+  @@index([churchId, active])
+  @@index([churchId, targetDepartmentId])
+  @@index([expiresAt])
+}
+
+model Notification {
+  id       String @id @default(cuid())
+  userId   String
+  churchId String?
+
+  type    NotificationType
+  title   String           @db.VarChar(200)
+  body    String?          @db.VarChar(500)
+  iconKey String?          @db.VarChar(60)  // chave para ícone/cor no front-end
+  color   String?          @db.VarChar(16)
+
+  // Referência opcional ao objeto relacionado (para deep-link)
+  refType String? @db.VarChar(40)  // "news" | "event" | "cell_meeting" | "schedule"
+  refId   String? @db.VarChar(40)
+
+  read    Boolean  @default(false)
+  readAt  DateTime?
+
+  createdAt DateTime @default(now())
+
+  user   User    @relation("UserNotifications", fields: [userId], references: [id], onDelete: Cascade)
+  church Church? @relation("ChurchNotifications", fields: [churchId], references: [id], onDelete: SetNull)
+
+  @@index([userId, read])
+  @@index([userId, createdAt])
+  @@index([churchId])
 }
 
 model Ministry {
@@ -323,8 +369,11 @@ model Event {
   createdById String?
   createdBy   User?   @relation("EventCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
 
-  church     Church          @relation(fields: [churchId], references: [id], onDelete: Cascade)
-  ministries EventMinistry[]
+  color String? @db.VarChar(16)  
+
+  church      Church            @relation(fields: [churchId], references: [id], onDelete: Cascade)
+  ministries  EventMinistry[]
+  assignments EventAssignment[] // ← novo
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -337,14 +386,40 @@ model EventMinistry {
   eventId    String
   ministryId String
 
+  createdAt DateTime @default(now())
+
   event    Event    @relation(fields: [eventId], references: [id], onDelete: Cascade)
   ministry Ministry @relation(fields: [ministryId], references: [id], onDelete: Cascade)
-
-  createdAt DateTime @default(now())
 
   @@id([eventId, ministryId])
   @@index([ministryId])
 }
+
+// ─── Novo: escala de membros por evento ──────────────────────────────────────
+
+model EventAssignment {
+  id       String  @id @default(cuid())
+  eventId  String
+  memberId String
+  userId   String? // denormalizado para facilitar queries por usuário
+
+  roleName String
+  status   EventAssignmentStatus @default(PENDING)
+  notes    String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  event  Event  @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  member Member @relation(fields: [memberId], references: [id], onDelete: Cascade)
+
+  @@unique([eventId, memberId])
+  @@index([eventId])
+  @@index([memberId])
+  @@index([userId])
+}
+
+// ─── Cell meetings ────────────────────────────────────────────────────────────
 
 model CellMeeting {
   id       String @id @default(cuid())
@@ -352,8 +427,8 @@ model CellMeeting {
   churchId String
 
   meetingDate      DateTime
-  meetingDateLabel String   @db.VarChar(10) // YYYY-MM-DD
-  meetingTime      String?  @db.VarChar(5) // HH:MM
+  meetingDateLabel String   @db.VarChar(10)
+  meetingTime      String?  @db.VarChar(5)
 
   notes String?
 
@@ -381,10 +456,10 @@ model CellMeetingPresence {
   memberId  String
   present   Boolean @default(true)
 
+  createdAt DateTime @default(now())
+
   meeting CellMeeting @relation(fields: [meetingId], references: [id], onDelete: Cascade)
   member  Member      @relation(fields: [memberId], references: [id], onDelete: Cascade)
-
-  createdAt DateTime @default(now())
 
   @@unique([meetingId, memberId])
   @@index([memberId])
@@ -398,9 +473,9 @@ model CellMeetingVisitor {
   phone   String? @db.VarChar(40)
   present Boolean @default(true)
 
-  meeting CellMeeting @relation(fields: [meetingId], references: [id], onDelete: Cascade)
-
   createdAt DateTime @default(now())
+
+  meeting CellMeeting @relation(fields: [meetingId], references: [id], onDelete: Cascade)
 
   @@index([meetingId])
 }

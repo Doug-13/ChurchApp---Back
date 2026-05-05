@@ -1,5 +1,4 @@
-// src/users/users.controller.ts
-import { Body, Controller, Get, Patch, Req, UseGuards } from "@nestjs/common";
+import { Body, Controller, Get, Param, Patch, Req, UseGuards } from "@nestjs/common";
 import { AuthGuard } from "../auth/auth.guard";
 import { UsersService } from "./users.service";
 import { UpdateMeDto } from "./dto/update-me.dto";
@@ -7,7 +6,7 @@ import { UpdateMeDto } from "./dto/update-me.dto";
 @Controller("users")
 @UseGuards(AuthGuard)
 export class UsersController {
-  constructor(private readonly usersService: UsersService) {}
+  constructor(private readonly usersService: UsersService) { }
 
   @Get("me")
   me(@Req() req: any) {
@@ -15,20 +14,27 @@ export class UsersController {
     return req.user;
   }
 
-  // ✅ NOVO: PATCH /users/me
   @Patch("me")
   async updateMe(@Req() req: any, @Body() dto: UpdateMeDto) {
     console.log("🟨 [UsersController] PATCH /users/me => req.user", req.user);
     console.log("🟨 [UsersController] PATCH /users/me => dto", dto);
-
     const updated = await this.usersService.updateMe(req.user?.id, dto);
-
-    // opcional: se você quer que o GET /users/me reflita imediatamente,
-    // você pode atualizar req.user também:
     req.user = updated;
-
     console.log("🟩 [UsersController] PATCH /users/me => updated", updated);
     return updated;
+  }
+
+  @Get("members")
+  async churchMembers(@Req() req: any) {
+    console.log("🟩 [UsersController] GET /users/members userId", req.user?.id);
+    return this.usersService.getChurchMembers(req.user.id);
+  }
+
+  // ✅ deve vir ANTES de me/dashboard para não conflitar
+  @Get("members/:userId/full")
+  async getMemberFull(@Req() req: any, @Param("userId") targetUserId: string) {
+    console.log("🟩 [UsersController] GET /users/members/:userId/full", targetUserId);
+    return this.usersService.getMemberFull(req.user.id, targetUserId);
   }
 
   @Get("me/dashboard")

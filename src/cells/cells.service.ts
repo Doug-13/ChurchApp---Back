@@ -15,7 +15,7 @@ type Status = "PENDING" | "ACTIVE" | "BLOCKED";
 
 @Injectable()
 export class CellsService {
-  constructor(private prisma: PrismaService) { }
+  constructor(private prisma: PrismaService) {}
 
   // ===========================================================================
   // Helpers: segurança / membership
@@ -23,12 +23,21 @@ export class CellsService {
   private async requireMembership(userId: string, churchId: string) {
     const membership = await this.prisma.churchMember.findUnique({
       where: { churchId_userId: { churchId, userId } },
-      select: { id: true, role: true, status: true, churchId: true, userId: true },
+      select: {
+        id: true,
+        role: true,
+        status: true,
+        churchId: true,
+        userId: true,
+      },
     });
 
-    if (!membership) throw new ForbiddenException("Você não pertence a esta igreja.");
+    if (!membership)
+      throw new ForbiddenException("Você não pertence a esta igreja.");
     if (membership.status !== ("ACTIVE" as Status)) {
-      throw new ForbiddenException("Acesso não permitido (membro pendente ou bloqueado).");
+      throw new ForbiddenException(
+        "Acesso não permitido (membro pendente ou bloqueado).",
+      );
     }
     return membership;
   }
@@ -42,41 +51,119 @@ export class CellsService {
   // ✅ resolve SEMPRE a partir de User.id (padronizado)
   // - garante que o user pertence à igreja (ChurchMember ACTIVE)
   // - garante que exista Member(churchId,userId) (cria se não existir)
-  private async resolveMemberIdFromUserIdOrThrow(userId: string, churchId: string) {
-    const uid = String(userId || "").trim();
-    if (!uid) throw new BadRequestException("userId inválido.");
+  private async resolveMemberIdFromUserIdOrThrow(
+    userIdOrMemberId: string,
+    churchId: string,
+  ) {
+    const rawId = String(userIdOrMemberId || "").trim();
 
-    const cm = await this.prisma.churchMember.findUnique({
-      where: { churchId_userId: { churchId, userId: uid } },
+    if (!rawId) {
+      throw new BadRequestException("userId inválido.");
+    }
+
+    // 1) Primeiro tenta resolver como Member.id
+    const existingMemberById = await this.prisma.member.findFirst({
+      where: {
+        id: rawId,
+        churchId,
+      },
       select: {
+        id: true,
+        userId: true,
         status: true,
-        user: { select: { id: true, name: true, email: true, photoUrl: true } },
       },
     });
 
-    if (!cm) throw new BadRequestException("Usuário não pertence a esta igreja.");
-    if (cm.status !== ("ACTIVE" as Status)) {
-      throw new BadRequestException("Usuário está pendente ou bloqueado na igreja.");
+    if (existingMemberById) {
+      if (existingMemberById.status !== "ACTIVE") {
+        throw new BadRequestException(
+          "Membro está pendente ou bloqueado na igreja.",
+        );
+      }
+
+      // Se o Member tiver userId, valida também o vínculo ChurchMember quando existir
+      if (existingMemberById.userId) {
+        const cm = await this.prisma.churchMember.findUnique({
+          where: {
+            churchId_userId: {
+              churchId,
+              userId: existingMemberById.userId,
+            },
+          },
+          select: {
+            status: true,
+          },
+        });
+
+        if (cm && cm.status !== "ACTIVE") {
+          throw new BadRequestException(
+            "Usuário está pendente ou bloqueado na igreja.",
+          );
+        }
+      }
+
+      return existingMemberById.id;
+    }
+
+    // 2) Se não encontrou como Member.id, tenta resolver como User.id
+    const cm = await this.prisma.churchMember.findUnique({
+      where: {
+        churchId_userId: {
+          churchId,
+          userId: rawId,
+        },
+      },
+      select: {
+        status: true,
+        user: {
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            photoUrl: true,
+          },
+        },
+      },
+    });
+
+    if (!cm) {
+      throw new BadRequestException("Usuário não pertence a esta igreja.");
+    }
+
+    if (cm.status !== "ACTIVE") {
+      throw new BadRequestException(
+        "Usuário está pendente ou bloqueado na igreja.",
+      );
     }
 
     const existing = await this.prisma.member.findFirst({
-      where: { churchId, userId: uid },
-      select: { id: true },
+      where: {
+        churchId,
+        userId: rawId,
+      },
+      select: {
+        id: true,
+      },
     });
-    if (existing) return existing.id;
+
+    if (existing) {
+      return existing.id;
+    }
 
     const fullName = cm.user?.name || cm.user?.email || "Membro";
 
     const created = await this.prisma.member.create({
       data: {
         churchId,
-        userId: uid,
+        userId: rawId,
         fullName,
         phone: null,
         photoUrl: cm.user?.photoUrl ?? null,
         status: "ACTIVE",
       },
-      select: { id: true },
+      select: {
+        id: true,
+      },
     });
 
     return created.id;
@@ -121,15 +208,78 @@ export class CellsService {
       createdAt: true,
       updatedAt: true,
 
-      // ✅ inclui userId do leader/vice (ajuda muito no front)
+      // ✅ inclui userId + dados do User para o front conseguir mostrar foto do usuário
       leader: {
-        select: { id: true, userId: true, fullName: true, phone: true, photoUrl: true, status: true },
+        select: {
+          id: true,
+          userId: true,
+          fullName: true,
+          phone: true,
+          photoUrl: true,
+          status: true,
+          user: {
+            select: {
+              id: true,
+              name: true,
+              email: true,
+              photoUrl: true,
+            },
+          },
+        },
       },
       viceLeader: {
-        select: { id: true, userId: true, fullName: true, phone: true, photoUrl: true, status: true },
+        select: {
+          id: true,
+          userId: true,
+          fullName: true,
+          phone: true,
+          photoUrl: true,
+          status: true,
+          user: {
+            select: {
+              id: true,
+              name: true,
+              email: true,
+              photoUrl: true,
+            },
+          },
+        },
       },
 
       _count: { select: { members: true } },
+    };
+  }
+
+  private normalizeMemberForClient(member: any) {
+    if (!member) return null;
+
+    const user = member.user || null;
+
+    return {
+      ...member,
+      fullName: member.fullName || user?.name || user?.email || "Membro",
+      name: member.fullName || user?.name || user?.email || "Membro",
+      email: user?.email || member.email || null,
+      photoUrl: member.photoUrl || user?.photoUrl || null,
+      user: user
+        ? {
+            id: user.id,
+            name: user.name,
+            email: user.email,
+            photoUrl: user.photoUrl,
+          }
+        : null,
+    };
+  }
+
+  private normalizeCellForClient(cell: any) {
+    if (!cell) return cell;
+
+    return {
+      ...cell,
+      membersCount: cell._count?.members ?? cell.membersCount ?? 0,
+      leader: this.normalizeMemberForClient(cell.leader),
+      viceLeader: this.normalizeMemberForClient(cell.viceLeader),
     };
   }
 
@@ -163,7 +313,7 @@ export class CellsService {
       select: this.cellSelectList(),
     });
 
-    return items.map((c) => ({ ...c, membersCount: c._count?.members ?? 0 }));
+    return items.map((c) => this.normalizeCellForClient(c));
   }
 
   // ===========================================================================
@@ -177,7 +327,9 @@ export class CellsService {
     this.requireManageRole(membership.role as Role);
 
     if (!name || String(name).trim().length < 2) {
-      throw new BadRequestException("name é obrigatório (mínimo 2 caracteres).");
+      throw new BadRequestException(
+        "name é obrigatório (mínimo 2 caracteres).",
+      );
     }
 
     // ✅ resolve liderança por User.id → Member.id
@@ -186,11 +338,20 @@ export class CellsService {
       : null;
 
     const viceLeaderMemberId = dto.viceLeaderUserId
-      ? await this.resolveMemberIdFromUserIdOrThrow(dto.viceLeaderUserId, churchId)
+      ? await this.resolveMemberIdFromUserIdOrThrow(
+          dto.viceLeaderUserId,
+          churchId,
+        )
       : null;
 
-    if (leaderMemberId && viceLeaderMemberId && leaderMemberId === viceLeaderMemberId) {
-      throw new BadRequestException("Líder e Vice-líder não podem ser a mesma pessoa.");
+    if (
+      leaderMemberId &&
+      viceLeaderMemberId &&
+      leaderMemberId === viceLeaderMemberId
+    ) {
+      throw new BadRequestException(
+        "Líder e Vice-líder não podem ser a mesma pessoa.",
+      );
     }
 
     // template normalize
@@ -225,9 +386,10 @@ export class CellsService {
     });
 
     if (leaderMemberId) await this.ensureMemberInCell(cell.id, leaderMemberId);
-    if (viceLeaderMemberId) await this.ensureMemberInCell(cell.id, viceLeaderMemberId);
+    if (viceLeaderMemberId)
+      await this.ensureMemberInCell(cell.id, viceLeaderMemberId);
 
-    return { ...cell, membersCount: cell._count?.members ?? 0 };
+    return this.normalizeCellForClient(cell);
   }
 
   // ===========================================================================
@@ -242,7 +404,24 @@ export class CellsService {
           orderBy: { createdAt: "asc" },
           select: {
             createdAt: true,
-            member: { select: { id: true, userId: true, fullName: true, phone: true, photoUrl: true, status: true } },
+            member: {
+              select: {
+                id: true,
+                userId: true,
+                fullName: true,
+                phone: true,
+                photoUrl: true,
+                status: true,
+                user: {
+                  select: {
+                    id: true,
+                    name: true,
+                    email: true,
+                    photoUrl: true,
+                  },
+                },
+              },
+            },
           },
         },
       },
@@ -251,10 +430,13 @@ export class CellsService {
     if (!cell) throw new NotFoundException("Célula não encontrada.");
     await this.requireMembership(userId, cell.churchId);
 
+    const normalized = this.normalizeCellForClient(cell);
+
     return {
-      ...cell,
-      membersCount: cell._count?.members ?? 0,
-      members: cell.members.map((x) => x.member),
+      ...normalized,
+      members: cell.members
+        .map((x) => this.normalizeMemberForClient(x.member))
+        .filter(Boolean),
     };
   }
 
@@ -277,22 +459,45 @@ export class CellsService {
         ? undefined
         : dto.leaderUserId === null
           ? null
-          : await this.resolveMemberIdFromUserIdOrThrow(dto.leaderUserId, existing.churchId);
+          : await this.resolveMemberIdFromUserIdOrThrow(
+              dto.leaderUserId,
+              existing.churchId,
+            );
 
     const viceLeaderMemberId =
       dto.viceLeaderUserId === undefined
         ? undefined
         : dto.viceLeaderUserId === null
           ? null
-          : await this.resolveMemberIdFromUserIdOrThrow(dto.viceLeaderUserId, existing.churchId);
+          : await this.resolveMemberIdFromUserIdOrThrow(
+              dto.viceLeaderUserId,
+              existing.churchId,
+            );
 
-    if (leaderMemberId && viceLeaderMemberId && leaderMemberId === viceLeaderMemberId) {
-      throw new BadRequestException("Líder e Vice-líder não podem ser a mesma pessoa.");
+    if (
+      leaderMemberId &&
+      viceLeaderMemberId &&
+      leaderMemberId === viceLeaderMemberId
+    ) {
+      throw new BadRequestException(
+        "Líder e Vice-líder não podem ser a mesma pessoa.",
+      );
     }
 
-    const photoUrl = dto.photoUrl === undefined ? undefined : dto.photoUrl === null ? null : String(dto.photoUrl);
-    const templateColor = dto.templateColor === undefined ? undefined : dto.templateColor;
-    const galleryUrls = dto.galleryUrls === undefined ? undefined : dto.galleryUrls === null ? [] : dto.galleryUrls;
+    const photoUrl =
+      dto.photoUrl === undefined
+        ? undefined
+        : dto.photoUrl === null
+          ? null
+          : String(dto.photoUrl);
+    const templateColor =
+      dto.templateColor === undefined ? undefined : dto.templateColor;
+    const galleryUrls =
+      dto.galleryUrls === undefined
+        ? undefined
+        : dto.galleryUrls === null
+          ? []
+          : dto.galleryUrls;
 
     const updated = await this.prisma.cell.update({
       where: { id: cellId },
@@ -304,7 +509,8 @@ export class CellsService {
 
         type: dto.type === undefined ? undefined : dto.type,
         city: dto.city === undefined ? undefined : dto.city,
-        neighborhood: dto.neighborhood === undefined ? undefined : dto.neighborhood,
+        neighborhood:
+          dto.neighborhood === undefined ? undefined : dto.neighborhood,
         street: dto.street === undefined ? undefined : dto.street,
         number: dto.number === undefined ? undefined : dto.number,
         complement: dto.complement === undefined ? undefined : dto.complement,
@@ -320,10 +526,12 @@ export class CellsService {
       select: this.cellSelectList(),
     });
 
-    if (typeof leaderMemberId === "string") await this.ensureMemberInCell(updated.id, leaderMemberId);
-    if (typeof viceLeaderMemberId === "string") await this.ensureMemberInCell(updated.id, viceLeaderMemberId);
+    if (typeof leaderMemberId === "string")
+      await this.ensureMemberInCell(updated.id, leaderMemberId);
+    if (typeof viceLeaderMemberId === "string")
+      await this.ensureMemberInCell(updated.id, viceLeaderMemberId);
 
-    return { ...updated, membersCount: updated._count?.members ?? 0 };
+    return this.normalizeCellForClient(updated);
   }
 
   // ===========================================================================
@@ -360,11 +568,30 @@ export class CellsService {
       orderBy: { createdAt: "asc" },
       select: {
         createdAt: true,
-        member: { select: { id: true, userId: true, fullName: true, phone: true, photoUrl: true, status: true } },
+        member: {
+          select: {
+            id: true,
+            userId: true,
+            fullName: true,
+            phone: true,
+            photoUrl: true,
+            status: true,
+            user: {
+              select: {
+                id: true,
+                name: true,
+                email: true,
+                photoUrl: true,
+              },
+            },
+          },
+        },
       },
     });
 
-    return links.map((x) => x.member);
+    return links
+      .map((x) => this.normalizeMemberForClient(x.member))
+      .filter(Boolean);
   }
 
   async addMember(userId: string, cellId: string, memberId: string) {
@@ -377,9 +604,14 @@ export class CellsService {
     const membership = await this.requireMembership(userId, cell.churchId);
     this.requireManageRole(membership.role as Role);
 
+    const resolvedMemberId = await this.resolveMemberIdFromUserIdOrThrow(
+      memberId,
+      cell.churchId,
+    );
+
     try {
       await this.prisma.cellMember.create({
-        data: { cellId, memberId },
+        data: { cellId, memberId: resolvedMemberId },
         select: { id: true },
       });
     } catch {
@@ -400,7 +632,9 @@ export class CellsService {
     this.requireManageRole(membership.role as Role);
 
     if (cell.leaderId === memberId || cell.viceLeaderId === memberId) {
-      throw new BadRequestException("Remova o líder/vice da liderança antes de remover da célula.");
+      throw new BadRequestException(
+        "Remova o líder/vice da liderança antes de remover da célula.",
+      );
     }
 
     await this.prisma.cellMember.delete({
@@ -422,7 +656,11 @@ export class CellsService {
 
   private async canManageCell(
     userId: string,
-    cell: { churchId: string; leaderId: string | null; viceLeaderId: string | null },
+    cell: {
+      churchId: string;
+      leaderId: string | null;
+      viceLeaderId: string | null;
+    },
   ) {
     const membership = await this.requireMembership(userId, cell.churchId);
     const role = String(membership.role || "").toUpperCase();
@@ -444,7 +682,9 @@ export class CellsService {
    * Retorna SEMPRE Member.id (apenas os válidos na igreja).
    */
   private async resolveMemberIdsInChurch(churchId: string, ids: string[]) {
-    const clean = Array.from(new Set((ids || []).map((x) => String(x).trim()).filter(Boolean)));
+    const clean = Array.from(
+      new Set((ids || []).map((x) => String(x).trim()).filter(Boolean)),
+    );
     if (!clean.length) return [];
 
     const found = await this.prisma.member.findMany({
@@ -456,7 +696,9 @@ export class CellsService {
     });
 
     const byMemberId = new Map(found.map((m) => [m.id, m.id]));
-    const byUserId = new Map(found.filter((m) => m.userId).map((m) => [m.userId as string, m.id]));
+    const byUserId = new Map(
+      found.filter((m) => m.userId).map((m) => [m.userId as string, m.id]),
+    );
 
     const out: string[] = [];
     for (const raw of clean) {
@@ -471,7 +713,11 @@ export class CellsService {
     return Array.from(new Set(out));
   }
 
-  private async assertMembersBelongToCell(cellId: string, churchId: string, memberIds: string[]) {
+  private async assertMembersBelongToCell(
+    cellId: string,
+    churchId: string,
+    memberIds: string[],
+  ) {
     if (!memberIds?.length) return;
 
     // garante que estão na igreja
@@ -482,7 +728,9 @@ export class CellsService {
     const inChurchSet = new Set(inChurch.map((x) => x.id));
     const invalidChurch = memberIds.filter((id) => !inChurchSet.has(id));
     if (invalidChurch.length) {
-      throw new BadRequestException(`Alguns membros não pertencem a esta igreja: ${invalidChurch.join(", ")}`);
+      throw new BadRequestException(
+        `Alguns membros não pertencem a esta igreja: ${invalidChurch.join(", ")}`,
+      );
     }
 
     // garante que são membros da célula
@@ -493,7 +741,9 @@ export class CellsService {
     const inCellSet = new Set(links.map((x) => x.memberId));
     const invalidCell = memberIds.filter((id) => !inCellSet.has(id));
     if (invalidCell.length) {
-      throw new BadRequestException(`Alguns membros não pertencem a esta célula: ${invalidCell.join(", ")}`);
+      throw new BadRequestException(
+        `Alguns membros não pertencem a esta célula: ${invalidCell.join(", ")}`,
+      );
     }
   }
 
@@ -512,7 +762,9 @@ export class CellsService {
     if (date != null && String(date).trim() !== "") {
       const s = String(date).trim();
       if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) {
-        throw new BadRequestException("date inválido. Use YYYY-MM-DD (ex: 2026-02-06).");
+        throw new BadRequestException(
+          "date inválido. Use YYYY-MM-DD (ex: 2026-02-06).",
+        );
       }
       meetingDateLabel = s;
     }
@@ -538,13 +790,21 @@ export class CellsService {
         presences: { select: { present: true } },
         visitors: { select: { present: true } },
 
-        createdBy: { select: { id: true, name: true, email: true, photoUrl: true } },
+        createdBy: {
+          select: { id: true, name: true, email: true, photoUrl: true },
+        },
       },
     });
 
     return meetings.map((m) => {
-      const membrosPresentes = (m.presences || []).reduce((acc, p) => acc + (p.present ? 1 : 0), 0);
-      const visitantesPresentes = (m.visitors || []).reduce((acc, v) => acc + (v.present ? 1 : 0), 0);
+      const membrosPresentes = (m.presences || []).reduce(
+        (acc, p) => acc + (p.present ? 1 : 0),
+        0,
+      );
+      const visitantesPresentes = (m.visitors || []).reduce(
+        (acc, v) => acc + (v.present ? 1 : 0),
+        0,
+      );
 
       return {
         ...m,
@@ -560,7 +820,6 @@ export class CellsService {
     });
   }
 
-
   // ===========================================================================
   // GET /cells/:id/meetings/:meetingId (DETALHE)
   // ===========================================================================
@@ -575,18 +834,34 @@ export class CellsService {
     const meeting = await this.prisma.cellMeeting.findFirst({
       where: { id: meetingId, cellId },
       include: {
-        createdBy: { select: { id: true, name: true, email: true, photoUrl: true } },
+        createdBy: {
+          select: { id: true, name: true, email: true, photoUrl: true },
+        },
         presences: {
           orderBy: { createdAt: "asc" },
           select: {
             memberId: true,
             present: true,
-            member: { select: { id: true, fullName: true, phone: true, photoUrl: true, status: true } },
+            member: {
+              select: {
+                id: true,
+                fullName: true,
+                phone: true,
+                photoUrl: true,
+                status: true,
+              },
+            },
           },
         },
         visitors: {
           orderBy: { createdAt: "asc" },
-          select: { id: true, name: true, phone: true, present: true, createdAt: true },
+          select: {
+            id: true,
+            name: true,
+            phone: true,
+            present: true,
+            createdAt: true,
+          },
         },
       },
     });
@@ -617,22 +892,36 @@ export class CellsService {
 
     const meetingDate = new Date(dto.meetingDate);
     if (Number.isNaN(meetingDate.getTime())) {
-      throw new BadRequestException("meetingDate inválido (esperado ISO string).");
+      throw new BadRequestException(
+        "meetingDate inválido (esperado ISO string).",
+      );
     }
     const meetingDateLabel = this.toDateLabel(meetingDate);
 
-    const meetingTime = dto.meetingTime == null ? null : String(dto.meetingTime).trim() || null;
+    const meetingTime =
+      dto.meetingTime == null ? null : String(dto.meetingTime).trim() || null;
     if (meetingTime && !/^\d{2}:\d{2}$/.test(meetingTime)) {
-      throw new BadRequestException("meetingTime inválido. Use HH:MM (ex: 20:00).");
+      throw new BadRequestException(
+        "meetingTime inválido. Use HH:MM (ex: 20:00).",
+      );
     }
 
     const notes = dto.notes == null ? null : String(dto.notes).trim() || null;
 
-    const presentRaw = Array.isArray(dto.presentMemberIds) ? dto.presentMemberIds : [];
-    const presentMemberIds = await this.resolveMemberIdsInChurch(cell.churchId, presentRaw);
+    const presentRaw = Array.isArray(dto.presentMemberIds)
+      ? dto.presentMemberIds
+      : [];
+    const presentMemberIds = await this.resolveMemberIdsInChurch(
+      cell.churchId,
+      presentRaw,
+    );
 
     // exige que o "presente" esteja na célula
-    await this.assertMembersBelongToCell(cellId, cell.churchId, presentMemberIds);
+    await this.assertMembersBelongToCell(
+      cellId,
+      cell.churchId,
+      presentMemberIds,
+    );
 
     const visitorsRaw = Array.isArray(dto.visitors) ? dto.visitors : [];
     const visitors = visitorsRaw
@@ -675,7 +964,9 @@ export class CellsService {
       });
 
       // presença (substitui tudo do dia)
-      await tx.cellMeetingPresence.deleteMany({ where: { meetingId: meeting.id } });
+      await tx.cellMeetingPresence.deleteMany({
+        where: { meetingId: meeting.id },
+      });
       if (presentMemberIds.length) {
         await tx.cellMeetingPresence.createMany({
           data: presentMemberIds.map((memberId) => ({
@@ -687,7 +978,9 @@ export class CellsService {
       }
 
       // visitantes (substitui tudo do dia)
-      await tx.cellMeetingVisitor.deleteMany({ where: { meetingId: meeting.id } });
+      await tx.cellMeetingVisitor.deleteMany({
+        where: { meetingId: meeting.id },
+      });
       if (visitors.length) {
         await tx.cellMeetingVisitor.createMany({
           data: visitors.map((v) => ({
@@ -713,19 +1006,44 @@ export class CellsService {
           createdAt: true,
           updatedAt: true,
 
-          createdBy: { select: { id: true, name: true, email: true, photoUrl: true } },
+          createdBy: {
+            select: { id: true, name: true, email: true, photoUrl: true },
+          },
 
           presences: {
             orderBy: { createdAt: "asc" },
             select: {
               memberId: true,
               present: true,
-              member: { select: { id: true, fullName: true, phone: true, photoUrl: true, status: true } },
+              member: {
+                select: {
+                  id: true,
+                  userId: true,
+                  fullName: true,
+                  phone: true,
+                  photoUrl: true,
+                  status: true,
+                  user: {
+                    select: {
+                      id: true,
+                      name: true,
+                      email: true,
+                      photoUrl: true,
+                    },
+                  },
+                },
+              },
             },
           },
           visitors: {
             orderBy: { createdAt: "asc" },
-            select: { id: true, name: true, phone: true, present: true, createdAt: true },
+            select: {
+              id: true,
+              name: true,
+              phone: true,
+              present: true,
+              createdAt: true,
+            },
           },
         },
       });
@@ -733,8 +1051,10 @@ export class CellsService {
       return full;
     });
 
-    const presentCount = result?.presences?.filter((p) => p.present).length ?? 0;
-    const visitorsPresent = result?.visitors?.filter((v) => v.present).length ?? 0;
+    const presentCount =
+      result?.presences?.filter((p) => p.present).length ?? 0;
+    const visitorsPresent =
+      result?.visitors?.filter((v) => v.present).length ?? 0;
 
     return {
       ...result,

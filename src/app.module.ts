@@ -6,11 +6,20 @@ import { ChurchesModule } from './churches/churches.module';
 import { MinistriesModule } from "./ministries/ministries.module";
 import { EventsModule } from './events/events.module';
 import { CellsModule } from './cells/cells.module';
+import { NewsModule } from './news/news.module';
+import { PrismaModule } from './prisma/prisma.module';
+import { SchedulesService } from './schedules/schedules.service';
+import { SchedulesController } from './schedules/schedules.controller';
+import { SchedulesModule } from './schedules/schedules.module';
+import { NotificationsService } from './notifications/notifications.service';
+import { NotificationsController } from './notifications/notifications.controller';
+import { NotificationsModule } from './notifications/notifications.module';
+
 
 
 @Module({
-  imports: [UsersModule, ChurchesModule, MinistriesModule, EventsModule, CellsModule],
-  controllers: [AppController],
-  providers: [AppService],
+  imports: [UsersModule, ChurchesModule, MinistriesModule, EventsModule, CellsModule, NewsModule, PrismaModule, SchedulesModule, NotificationsModule],
+  controllers: [AppController, SchedulesController, NotificationsController],
+  providers: [AppService, SchedulesService, NotificationsService],
 })
 export class AppModule {}

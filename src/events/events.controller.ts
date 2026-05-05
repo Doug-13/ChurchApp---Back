@@ -19,46 +19,73 @@ import type { UpdateEventDto } from "./dto/update-event.dto";
 export class EventsController {
   private readonly logger = new Logger(EventsController.name);
 
-  constructor(private readonly events: EventsService) { }
+  constructor(private readonly events: EventsService) {}
+
+  // ── Events CRUD ───────────────────────────────────────────────────────────────
 
   @Post()
-  async create(@Param("churchId") churchId: string, @Body() dto: CreateEventDto, @Req() req: any) {
-    const userId = req?.user?.id || req?.userId; // ajuste se seu AuthGuard usar outro campo
+  async create(
+    @Param("churchId") churchId: string,
+    @Body() dto: CreateEventDto,
+    @Req() req: any,
+  ) {
+    const userId = req?.user?.id;
     this.logger.log(`POST /churches/${churchId}/events userId=${userId}`);
-
-    // ✅ LOG DO QUE CHEGOU DO APP
-    this.logger.debug(`EVENT CREATE DTO: ${JSON.stringify(dto)}`);
-
     return this.events.createEvent(churchId, userId, dto);
   }
 
-  @Get(":id")
-  async getOne(@Param("churchId") churchId: string, @Param("id") id: string, @Req() req: any) {
-    const userId = req?.user?.id || req?.userId;
-    this.logger.log(`GET /churches/${churchId}/events/${id} userId=${userId}`);
-    return this.events.getEvent(churchId, userId, id);
+  @Patch(":eventId")
+  async update(
+    @Param("churchId") churchId: string,
+    @Param("eventId") eventId: string,
+    @Body() dto: UpdateEventDto,
+    @Req() req: any,
+  ) {
+    const userId = req?.user?.id;
+    this.logger.log(`PATCH /churches/${churchId}/events/${eventId} userId=${userId}`);
+    return this.events.updateEvent(churchId, userId, eventId, dto);
+  }
+
+  // ── My assignments — MUST be before :eventId ──────────────────────────────────
+
+  @Get("my-assignments")
+  async myAssignments(@Param("churchId") churchId: string, @Req() req: any) {
+    const userId = req?.user?.id;
+    this.logger.log(`GET /churches/${churchId}/events/my-assignments userId=${userId}`);
+    return this.events.getMyAssignments(churchId, userId);
+  }
+
+  // ── Confirm / decline ─────────────────────────────────────────────────────────
+
+  @Patch(":eventId/assignments/confirm")
+  async confirmAssignment(
+    @Param("churchId") churchId: string,
+    @Param("eventId") eventId: string,
+    @Body() body: { status: "CONFIRMED" | "DECLINED"; notes?: string },
+    @Req() req: any,
+  ) {
+    const userId = req?.user?.id;
+    this.logger.log(`PATCH .../events/${eventId}/assignments/confirm userId=${userId}`);
+    return this.events.confirmAssignment(churchId, userId, eventId, body);
+  }
+
+  // ── Get single / list ─────────────────────────────────────────────────────────
+
+  @Get(":eventId")
+  async getOne(
+    @Param("churchId") churchId: string,
+    @Param("eventId") eventId: string,
+    @Req() req: any,
+  ) {
+    const userId = req?.user?.id;
+    this.logger.log(`GET /churches/${churchId}/events/${eventId} userId=${userId}`);
+    return this.events.getEvent(churchId, userId, eventId);
   }
 
   @Get()
   async list(@Param("churchId") churchId: string, @Req() req: any) {
-    const userId = req?.user?.id || req?.userId;
+    const userId = req?.user?.id;
     this.logger.log(`GET /churches/${churchId}/events userId=${userId}`);
     return this.events.listEvents(churchId, userId);
-  }
-
-  @Patch(":id")
-  async update(
-    @Param("churchId") churchId: string,
-    @Param("id") id: string,
-    @Body() dto: UpdateEventDto,
-    @Req() req: any
-  ) {
-    const userId = req?.user?.id || req?.userId;
-    this.logger.log(`PATCH /churches/${churchId}/events/${id} userId=${userId}`);
-
-    // ✅ LOG DO QUE CHEGOU DO APP
-    this.logger.debug(`EVENT UPDATE DTO: ${JSON.stringify(dto)}`);
-
-    return this.events.updateEvent(churchId, userId, id, dto);
   }
 }

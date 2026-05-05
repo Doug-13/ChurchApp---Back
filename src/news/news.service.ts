@@ -1,0 +1,637 @@
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { PrismaService } from '../prisma/prisma.service';
+import { CreateNewsDto } from './dto/create-news.dto';
+import { UpdateNewsDto } from './dto/update-news.dto';
+
+const ALLOWED_TYPES = [
+  'GENERAL',
+  'URGENT',
+  'IMPORTANT',
+  'WARNING',
+  'INFO',
+  'EVENT',
+  'SOCIAL_ACTION',
+  'MEETING',
+  'LEADERSHIP',
+  'PRAYER',
+  'WORSHIP',
+  'SCALE',
+  'TRAINING',
+  'CHILDREN',
+  'YOUTH',
+  'WOMEN',
+  'MEN',
+  'FINANCE',
+  'VOLUNTEERS',
+];
+
+const LEGACY_TYPE_MAP: Record<string, string> = {
+  Aviso: 'GENERAL',
+  Evento: 'EVENT',
+  'Ação social': 'SOCIAL_ACTION',
+};
+
+const DEV = process.env.NODE_ENV !== 'production';
+
+type RequestUser = {
+  id?: string;
+  sub?: string;
+  userId?: string;
+  firebaseUid?: string;
+  email?: string;
+  activeChurchId?: string;
+  churchId?: string;
+};
+
+@Injectable()
+export class NewsService {
+  constructor(private readonly prisma: PrismaService) {}
+
+  private normalizeString(value: unknown): string {
+    if (typeof value !== 'string') return '';
+    return value.trim();
+  }
+
+  private normalizeNullableString(value: unknown): string | null {
+    if (value === null || value === undefined) return null;
+
+    const cleanValue = this.normalizeString(value);
+
+    return cleanValue || null;
+  }
+
+  private normalizeType(value: unknown): string {
+    const cleanValue = this.normalizeString(value);
+
+    if (!cleanValue) return 'GENERAL';
+
+    if (LEGACY_TYPE_MAP[cleanValue]) {
+      return LEGACY_TYPE_MAP[cleanValue];
+    }
+
+    const upperValue = cleanValue.toUpperCase();
+
+    if (ALLOWED_TYPES.includes(upperValue)) {
+      return upperValue;
+    }
+
+    return 'GENERAL';
+  }
+
+  private normalizeDate(value: unknown): Date | null {
+    if (value === null || value === undefined || value === '') {
+      return null;
+    }
+
+    const date = new Date(String(value));
+
+    if (Number.isNaN(date.getTime())) {
+      throw new BadRequestException('Data de expiração inválida.');
+    }
+
+    return date;
+  }
+
+  private getUserId(user?: RequestUser): string | null {
+    return user?.id || user?.userId || user?.sub || user?.firebaseUid || null;
+  }
+
+  private async resolveCurrentUser(user?: RequestUser) {
+    const userId = this.getUserId(user);
+
+    if (DEV) {
+      console.log('🟦 [NewsService] resolveCurrentUser input =>', {
+        userId,
+        email: user?.email,
+      });
+    }
+
+    if (!userId && !user?.email) return null;
+
+    const orFilters: Prisma.UserWhereInput[] = [];
+
+    if (userId) {
+      orFilters.push({ id: userId });
+      orFilters.push({ firebaseUid: userId });
+    }
+
+    if (user?.email) {
+      orFilters.push({ email: user.email });
+    }
+
+    if (!orFilters.length) return null;
+
+    const found = await this.prisma.user.findFirst({
+      where: { OR: orFilters },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        activeChurchId: true,
+        memberships: {
+          select: {
+            churchId: true,
+            role: true,
+            status: true,
+          },
+        },
+      },
+    });
+
+    if (DEV) {
+      console.log(
+        '🟦 [NewsService] resolveCurrentUser found =>',
+        JSON.stringify(found, null, 2),
+      );
+    }
+
+    return found;
+  }
+
+  private async resolveChurchId(
+    params: {
+      churchId?: string;
+      bodyChurchId?: string;
+      queryChurchId?: string;
+    },
+    currentUser: Awaited<ReturnType<NewsService['resolveCurrentUser']>>,
+    user?: RequestUser,
+  ): Promise<string | null> {
+    if (params.churchId) return params.churchId;
+    if (params.bodyChurchId) return params.bodyChurchId;
+    if (params.queryChurchId) return params.queryChurchId;
+    if (user?.activeChurchId) return user.activeChurchId;
+    if (user?.churchId) return user.churchId;
+    if (currentUser?.activeChurchId) return currentUser.activeChurchId;
+
+    const activeMembership = currentUser?.memberships?.find(
+      (membership) => membership.status === 'ACTIVE',
+    );
+
+    if (activeMembership?.churchId) {
+      return activeMembership.churchId;
+    }
+
+    return null;
+  }
+
+  private canManageNews(
+    currentUser: Awaited<ReturnType<NewsService['resolveCurrentUser']>>,
+    churchId: string,
+  ): boolean {
+    if (!currentUser || !churchId) return false;
+
+    const membership = currentUser.memberships?.find(
+      (item) => item.churchId === churchId && item.status === 'ACTIVE',
+    );
+
+    if (DEV) {
+      console.log('🟦 [NewsService] canManageNews =>', {
+        churchId,
+        allMemberships: currentUser.memberships,
+        matched: membership ?? null,
+        allowed: membership
+          ? ['OWNER', 'ADMIN', 'LEADER'].includes(membership.role)
+          : false,
+      });
+    }
+
+    if (!membership) return false;
+
+    return ['OWNER', 'ADMIN', 'LEADER'].includes(membership.role);
+  }
+
+  private mapNewsPost(post: any) {
+    if (!post) return null;
+
+    return {
+      id: post.id,
+      churchId: post.churchId,
+      title: post.title,
+      content: post.content,
+      coverUrl: post.coverUrl,
+
+      // Agora retorna o tipo novo salvo no banco: WORSHIP, MEETING, GENERAL etc.
+      type: post.type || 'GENERAL',
+
+      active: post.active ?? true,
+      targetDepartmentId: post.targetDepartmentId ?? null,
+      targetDepartmentName: post.targetDepartmentName ?? null,
+      expiresAt: post.expiresAt ?? null,
+
+      publishedAt: post.publishedAt,
+      createdAt: post.createdAt,
+      updatedAt: post.updatedAt,
+
+      createdById: post.createdById,
+      createdByName: post.createdBy?.name || null,
+      createdByEmail: post.createdBy?.email || null,
+    };
+  }
+
+  async findAll(params: {
+    user?: RequestUser;
+    churchId?: string;
+    q?: string;
+    type?: string;
+    take?: string | number;
+    skip?: string | number;
+  }) {
+    const currentUser = await this.resolveCurrentUser(params.user);
+
+    const churchId = await this.resolveChurchId(
+      { queryChurchId: params.churchId },
+      currentUser,
+      params.user,
+    );
+
+    if (!churchId) {
+      throw new BadRequestException(
+        'Não foi possível identificar a igreja ativa.',
+      );
+    }
+
+    const q = this.normalizeString(params.q);
+    const type = this.normalizeString(params.type);
+    const takeNumber = Math.min(Number(params.take || 50), 100);
+    const skipNumber = Math.max(Number(params.skip || 0), 0);
+
+    const where: Prisma.NewsPostWhereInput = {
+      churchId,
+    };
+
+    if (type && type !== 'Todos') {
+      where.type = this.normalizeType(type);
+    }
+
+    if (q) {
+      where.OR = [
+        { title: { contains: q, mode: 'insensitive' } },
+        { content: { contains: q, mode: 'insensitive' } },
+        { targetDepartmentName: { contains: q, mode: 'insensitive' } },
+      ];
+    }
+
+    const [items, total] = await Promise.all([
+      this.prisma.newsPost.findMany({
+        where,
+        include: {
+          createdBy: {
+            select: {
+              id: true,
+              name: true,
+              email: true,
+            },
+          },
+        },
+        orderBy: [{ publishedAt: 'desc' }, { createdAt: 'desc' }],
+        take: takeNumber,
+        skip: skipNumber,
+      }),
+      this.prisma.newsPost.count({ where }),
+    ]);
+
+    return {
+      success: true,
+      data: items.map((item) => this.mapNewsPost(item)),
+      pagination: {
+        total,
+        take: takeNumber,
+        skip: skipNumber,
+      },
+    };
+  }
+
+  async findOne(params: { id: string; user?: RequestUser; churchId?: string }) {
+    const currentUser = await this.resolveCurrentUser(params.user);
+
+    const churchId = await this.resolveChurchId(
+      { queryChurchId: params.churchId },
+      currentUser,
+      params.user,
+    );
+
+    if (!churchId) {
+      throw new BadRequestException(
+        'Não foi possível identificar a igreja ativa.',
+      );
+    }
+
+    const post = await this.prisma.newsPost.findFirst({
+      where: {
+        id: params.id,
+        churchId,
+      },
+      include: {
+        createdBy: {
+          select: {
+            id: true,
+            name: true,
+            email: true,
+          },
+        },
+      },
+    });
+
+    if (!post) {
+      throw new NotFoundException('Novidade não encontrada.');
+    }
+
+    return {
+      success: true,
+      data: this.mapNewsPost(post),
+    };
+  }
+
+  async create(params: { dto: CreateNewsDto; user?: RequestUser }) {
+    const currentUser = await this.resolveCurrentUser(params.user);
+
+    const churchId = await this.resolveChurchId(
+      { bodyChurchId: params.dto.churchId },
+      currentUser,
+      params.user,
+    );
+
+    if (DEV) {
+      console.log('🟦 [NewsService] create => churchId:', churchId);
+      console.log('🟦 [NewsService] create dto =>', params.dto);
+    }
+
+    if (!churchId) {
+      throw new BadRequestException(
+        'Não foi possível identificar a igreja ativa.',
+      );
+    }
+
+    if (!this.canManageNews(currentUser, churchId)) {
+      throw new ForbiddenException(
+        'Você não tem permissão para criar novidades nesta igreja.',
+      );
+    }
+
+    const title = this.normalizeString(params.dto.title);
+    const content = this.normalizeString(params.dto.content);
+    const coverUrl = this.normalizeNullableString(params.dto.coverUrl);
+    const type = this.normalizeType(params.dto.type);
+
+    const active = params.dto.active ?? true;
+    const targetDepartmentId = this.normalizeNullableString(
+      params.dto.targetDepartmentId,
+    );
+    const targetDepartmentName = this.normalizeNullableString(
+      params.dto.targetDepartmentName,
+    );
+    const expiresAt = this.normalizeDate(params.dto.expiresAt);
+
+    if (!title || title.length < 3) {
+      throw new BadRequestException(
+        'Informe um título com pelo menos 3 caracteres.',
+      );
+    }
+
+    if (!content || content.length < 3) {
+      throw new BadRequestException('Informe o conteúdo da novidade.');
+    }
+
+    if (DEV) {
+      console.log('🟦 [NewsService] create normalized =>', {
+        title,
+        type,
+        active,
+        targetDepartmentId,
+        targetDepartmentName,
+        expiresAt,
+      });
+    }
+
+    const now = new Date();
+
+    const created = await this.prisma.newsPost.create({
+      data: {
+        churchId,
+        title,
+        content,
+        coverUrl,
+        type,
+
+        active,
+        targetDepartmentId,
+        targetDepartmentName,
+        expiresAt,
+
+        publishedAt: now,
+        createdById: currentUser?.id || null,
+      },
+      include: {
+        createdBy: {
+          select: {
+            id: true,
+            name: true,
+            email: true,
+          },
+        },
+      },
+    });
+
+    return {
+      success: true,
+      message: 'Novidade criada com sucesso.',
+      data: this.mapNewsPost(created),
+    };
+  }
+
+  async update(params: {
+    id: string;
+    dto: UpdateNewsDto;
+    user?: RequestUser;
+    churchId?: string;
+  }) {
+    const currentUser = await this.resolveCurrentUser(params.user);
+
+    const churchId = await this.resolveChurchId(
+      {
+        churchId: params.churchId,
+        bodyChurchId: params.dto.churchId,
+      },
+      currentUser,
+      params.user,
+    );
+
+    if (DEV) {
+      console.log('🟦 [NewsService] update =>', {
+        id: params.id,
+        churchId,
+        dto: params.dto,
+      });
+    }
+
+    if (!churchId) {
+      throw new BadRequestException(
+        'Não foi possível identificar a igreja ativa.',
+      );
+    }
+
+    if (!this.canManageNews(currentUser, churchId)) {
+      throw new ForbiddenException(
+        'Você não tem permissão para editar novidades nesta igreja.',
+      );
+    }
+
+    const existingPost = await this.prisma.newsPost.findFirst({
+      where: {
+        id: params.id,
+        churchId,
+      },
+    });
+
+    if (!existingPost) {
+      throw new NotFoundException('Novidade não encontrada.');
+    }
+
+    const title =
+      params.dto.title !== undefined
+        ? this.normalizeString(params.dto.title)
+        : existingPost.title;
+
+    const content =
+      params.dto.content !== undefined
+        ? this.normalizeString(params.dto.content)
+        : existingPost.content;
+
+    const coverUrl =
+      params.dto.coverUrl !== undefined
+        ? this.normalizeNullableString(params.dto.coverUrl)
+        : existingPost.coverUrl;
+
+    const type =
+      params.dto.type !== undefined
+        ? this.normalizeType(params.dto.type)
+        : existingPost.type;
+
+    const active =
+      params.dto.active !== undefined
+        ? params.dto.active
+        : existingPost.active;
+
+    const targetDepartmentId =
+      params.dto.targetDepartmentId !== undefined
+        ? this.normalizeNullableString(params.dto.targetDepartmentId)
+        : existingPost.targetDepartmentId;
+
+    const targetDepartmentName =
+      params.dto.targetDepartmentName !== undefined
+        ? this.normalizeNullableString(params.dto.targetDepartmentName)
+        : existingPost.targetDepartmentName;
+
+    const expiresAt =
+      params.dto.expiresAt !== undefined
+        ? this.normalizeDate(params.dto.expiresAt)
+        : existingPost.expiresAt;
+
+    if (!title || title.length < 3) {
+      throw new BadRequestException(
+        'Informe um título com pelo menos 3 caracteres.',
+      );
+    }
+
+    if (!content || content.length < 3) {
+      throw new BadRequestException('Informe o conteúdo da novidade.');
+    }
+
+    if (DEV) {
+      console.log('🟦 [NewsService] update normalized =>', {
+        title,
+        type,
+        active,
+        targetDepartmentId,
+        targetDepartmentName,
+        expiresAt,
+      });
+    }
+
+    const updated = await this.prisma.newsPost.update({
+      where: {
+        id: existingPost.id,
+      },
+      data: {
+        title,
+        content,
+        coverUrl,
+        type,
+
+        active,
+        targetDepartmentId,
+        targetDepartmentName,
+        expiresAt,
+
+        // Não atualiza publishedAt na edição.
+        updatedAt: new Date(),
+      },
+      include: {
+        createdBy: {
+          select: {
+            id: true,
+            name: true,
+            email: true,
+          },
+        },
+      },
+    });
+
+    return {
+      success: true,
+      message: 'Novidade atualizada com sucesso.',
+      data: this.mapNewsPost(updated),
+    };
+  }
+
+  async remove(params: { id: string; user?: RequestUser; churchId?: string }) {
+    const currentUser = await this.resolveCurrentUser(params.user);
+
+    const churchId = await this.resolveChurchId(
+      { queryChurchId: params.churchId },
+      currentUser,
+      params.user,
+    );
+
+    if (!churchId) {
+      throw new BadRequestException(
+        'Não foi possível identificar a igreja ativa.',
+      );
+    }
+
+    if (!this.canManageNews(currentUser, churchId)) {
+      throw new ForbiddenException(
+        'Você não tem permissão para excluir novidades nesta igreja.',
+      );
+    }
+
+    const existingPost = await this.prisma.newsPost.findFirst({
+      where: {
+        id: params.id,
+        churchId,
+      },
+    });
+
+    if (!existingPost) {
+      throw new NotFoundException('Novidade não encontrada.');
+    }
+
+    await this.prisma.newsPost.delete({
+      where: {
+        id: existingPost.id,
+      },
+    });
+
+    return {
+      success: true,
+      message: 'Novidade excluída com sucesso.',
+    };
+  }
+}
