@@ -5,20 +5,33 @@ import * as path from "path";
 export function initFirebaseAdmin() {
   if (admin.apps.length) return;
 
-  const p = process.env.FIREBASE_SERVICE_ACCOUNT_PATH;
-  if (!p) {
-    throw new Error("Env FIREBASE_SERVICE_ACCOUNT_PATH ausente.");
+  const raw = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+  const filePathEnv = process.env.FIREBASE_SERVICE_ACCOUNT_PATH;
+
+  let serviceAccount: any = null;
+
+  // 1) Tenta carregar via arquivo
+  if (filePathEnv) {
+    const resolved = path.isAbsolute(filePathEnv)
+      ? filePathEnv
+      : path.resolve(process.cwd(), filePathEnv);
+
+    if (fs.existsSync(resolved)) {
+      serviceAccount = JSON.parse(fs.readFileSync(resolved, "utf8"));
+    }
   }
 
-  const fullPath = path.isAbsolute(p) ? p : path.resolve(process.cwd(), p);
-  if (!fs.existsSync(fullPath)) {
-    throw new Error(`Service account JSON não encontrado em: ${fullPath}`);
+  // 2) Fallback: JSON direto na env var
+  if (!serviceAccount && raw) {
+    serviceAccount = JSON.parse(raw);
   }
 
-  const json = JSON.parse(fs.readFileSync(fullPath, "utf8"));
+  if (!serviceAccount) {
+    throw new Error("Firebase: nenhuma credencial encontrada (PATH ou JSON)");
+  }
 
   admin.initializeApp({
-    credential: admin.credential.cert(json),
+    credential: admin.credential.cert(serviceAccount),
   });
 }
 
