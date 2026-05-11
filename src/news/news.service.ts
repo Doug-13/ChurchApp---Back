@@ -10,25 +10,10 @@ import { CreateNewsDto } from './dto/create-news.dto';
 import { UpdateNewsDto } from './dto/update-news.dto';
 
 const ALLOWED_TYPES = [
-  'GENERAL',
-  'URGENT',
-  'IMPORTANT',
-  'WARNING',
-  'INFO',
-  'EVENT',
-  'SOCIAL_ACTION',
-  'MEETING',
-  'LEADERSHIP',
-  'PRAYER',
-  'WORSHIP',
-  'SCALE',
-  'TRAINING',
-  'CHILDREN',
-  'YOUTH',
-  'WOMEN',
-  'MEN',
-  'FINANCE',
-  'VOLUNTEERS',
+  'GENERAL', 'URGENT', 'IMPORTANT', 'WARNING', 'INFO', 'EVENT',
+  'SOCIAL_ACTION', 'MEETING', 'LEADERSHIP', 'PRAYER', 'WORSHIP',
+  'SCALE', 'TRAINING', 'CHILDREN', 'YOUTH', 'WOMEN', 'MEN',
+  'FINANCE', 'VOLUNTEERS',
 ];
 
 const LEGACY_TYPE_MAP: Record<string, string> = {
@@ -51,7 +36,7 @@ type RequestUser = {
 
 @Injectable()
 export class NewsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService) { }
 
   private normalizeString(value: unknown): string {
     if (typeof value !== 'string') return '';
@@ -60,41 +45,25 @@ export class NewsService {
 
   private normalizeNullableString(value: unknown): string | null {
     if (value === null || value === undefined) return null;
-
     const cleanValue = this.normalizeString(value);
-
     return cleanValue || null;
   }
 
   private normalizeType(value: unknown): string {
     const cleanValue = this.normalizeString(value);
-
     if (!cleanValue) return 'GENERAL';
-
-    if (LEGACY_TYPE_MAP[cleanValue]) {
-      return LEGACY_TYPE_MAP[cleanValue];
-    }
-
+    if (LEGACY_TYPE_MAP[cleanValue]) return LEGACY_TYPE_MAP[cleanValue];
     const upperValue = cleanValue.toUpperCase();
-
-    if (ALLOWED_TYPES.includes(upperValue)) {
-      return upperValue;
-    }
-
+    if (ALLOWED_TYPES.includes(upperValue)) return upperValue;
     return 'GENERAL';
   }
 
   private normalizeDate(value: unknown): Date | null {
-    if (value === null || value === undefined || value === '') {
-      return null;
-    }
-
+    if (value === null || value === undefined || value === '') return null;
     const date = new Date(String(value));
-
     if (Number.isNaN(date.getTime())) {
       throw new BadRequestException('Data de expiração inválida.');
     }
-
     return date;
   }
 
@@ -115,16 +84,13 @@ export class NewsService {
     if (!userId && !user?.email) return null;
 
     const orFilters: Prisma.UserWhereInput[] = [];
-
     if (userId) {
       orFilters.push({ id: userId });
       orFilters.push({ firebaseUid: userId });
     }
-
     if (user?.email) {
       orFilters.push({ email: user.email });
     }
-
     if (!orFilters.length) return null;
 
     const found = await this.prisma.user.findFirst({
@@ -135,11 +101,7 @@ export class NewsService {
         email: true,
         activeChurchId: true,
         memberships: {
-          select: {
-            churchId: true,
-            role: true,
-            status: true,
-          },
+          select: { churchId: true, role: true, status: true },
         },
       },
     });
@@ -171,12 +133,9 @@ export class NewsService {
     if (currentUser?.activeChurchId) return currentUser.activeChurchId;
 
     const activeMembership = currentUser?.memberships?.find(
-      (membership) => membership.status === 'ACTIVE',
+      (m) => m.status === 'ACTIVE',
     );
-
-    if (activeMembership?.churchId) {
-      return activeMembership.churchId;
-    }
+    if (activeMembership?.churchId) return activeMembership.churchId;
 
     return null;
   }
@@ -203,8 +162,24 @@ export class NewsService {
     }
 
     if (!membership) return false;
-
     return ['OWNER', 'ADMIN', 'LEADER'].includes(membership.role);
+  }
+
+  // ✅ Novo helper: busca os IDs dos ministérios do usuário na igreja
+  private async getUserMinistryIds(
+    userId: string,
+    churchId: string,
+  ): Promise<string[]> {
+    try {
+      const rows = await this.prisma.ministryMember.findMany({
+        where: { userId, ministry: { churchId } },
+        select: { ministryId: true },
+      });
+      return rows.map((r) => r.ministryId);
+    } catch {
+      // Se a tabela não existir ainda ou ocorrer erro, retorna vazio (não bloqueia)
+      return [];
+    }
   }
 
   private mapNewsPost(post: any) {
@@ -216,19 +191,14 @@ export class NewsService {
       title: post.title,
       content: post.content,
       coverUrl: post.coverUrl,
-
-      // Agora retorna o tipo novo salvo no banco: WORSHIP, MEETING, GENERAL etc.
       type: post.type || 'GENERAL',
-
       active: post.active ?? true,
       targetDepartmentId: post.targetDepartmentId ?? null,
       targetDepartmentName: post.targetDepartmentName ?? null,
       expiresAt: post.expiresAt ?? null,
-
       publishedAt: post.publishedAt,
       createdAt: post.createdAt,
       updatedAt: post.updatedAt,
-
       createdById: post.createdById,
       createdByName: post.createdBy?.name || null,
       createdByEmail: post.createdBy?.email || null,
@@ -262,8 +232,45 @@ export class NewsService {
     const takeNumber = Math.min(Number(params.take || 50), 100);
     const skipNumber = Math.max(Number(params.skip || 0), 0);
 
+    // ✅ Verifica se é ADMIN ou OWNER — veem todos os avisos sem restrição
+    const isAdmin = currentUser?.memberships?.some(
+      (m) =>
+        m.churchId === churchId &&
+        m.status === 'ACTIVE' &&
+        ['OWNER', 'ADMIN'].includes(m.role),
+    ) ?? false;
+
+    // ✅ Busca ministérios do usuário para filtro de visibilidade
+    const userMinistryIds =
+      currentUser && !isAdmin
+        ? await this.getUserMinistryIds(currentUser.id, churchId)
+        : [];
+
+    if (DEV) {
+      console.log('🟦 [NewsService] findAll visibility =>', {
+        userId: currentUser?.id,
+        isAdmin,
+        userMinistryIds,
+      });
+    }
+
+    // ✅ Filtro de visibilidade:
+    //    Admin/Owner  → veem tudo (sem filtro)
+    //    Criador      → sempre vê os próprios avisos
+    //    Membro comum → vê avisos para toda a igreja (null) OU do seu ministério
+    const visibilityFilter: Prisma.NewsPostWhereInput | undefined = isAdmin
+      ? undefined
+      : {
+        OR: [
+          { targetDepartmentId: null },
+          { targetDepartmentId: { in: userMinistryIds } },
+          { createdById: currentUser?.id }, // ✅ criador sempre vê o próprio aviso
+        ],
+      };
+
     const where: Prisma.NewsPostWhereInput = {
       churchId,
+      ...visibilityFilter,
     };
 
     if (type && type !== 'Todos') {
@@ -271,11 +278,28 @@ export class NewsService {
     }
 
     if (q) {
-      where.OR = [
-        { title: { contains: q, mode: 'insensitive' } },
-        { content: { contains: q, mode: 'insensitive' } },
-        { targetDepartmentName: { contains: q, mode: 'insensitive' } },
+      const textFilter = [
+        { title: { contains: q, mode: 'insensitive' as const } },
+        { content: { contains: q, mode: 'insensitive' as const } },
+        { targetDepartmentName: { contains: q, mode: 'insensitive' as const } },
       ];
+
+      if (!isAdmin) {
+        // Intersecção: (visibilidade) AND (texto)
+        where.AND = [
+          {
+            OR: [
+              { targetDepartmentId: null },
+              { targetDepartmentId: { in: userMinistryIds } },
+              { createdById: currentUser?.id }, // ✅ criador sempre vê no search também
+            ],
+          },
+          { OR: textFilter },
+        ];
+        delete where.OR;
+      } else {
+        where.OR = textFilter;
+      }
     }
 
     const [items, total] = await Promise.all([
@@ -283,11 +307,7 @@ export class NewsService {
         where,
         include: {
           createdBy: {
-            select: {
-              id: true,
-              name: true,
-              email: true,
-            },
+            select: { id: true, name: true, email: true },
           },
         },
         orderBy: [{ publishedAt: 'desc' }, { createdAt: 'desc' }],
@@ -300,15 +320,15 @@ export class NewsService {
     return {
       success: true,
       data: items.map((item) => this.mapNewsPost(item)),
-      pagination: {
-        total,
-        take: takeNumber,
-        skip: skipNumber,
-      },
+      pagination: { total, take: takeNumber, skip: skipNumber },
     };
   }
 
-  async findOne(params: { id: string; user?: RequestUser; churchId?: string }) {
+  async findOne(params: {
+    id: string;
+    user?: RequestUser;
+    churchId?: string;
+  }) {
     const currentUser = await this.resolveCurrentUser(params.user);
 
     const churchId = await this.resolveChurchId(
@@ -324,23 +344,37 @@ export class NewsService {
     }
 
     const post = await this.prisma.newsPost.findFirst({
-      where: {
-        id: params.id,
-        churchId,
-      },
+      where: { id: params.id, churchId },
       include: {
         createdBy: {
-          select: {
-            id: true,
-            name: true,
-            email: true,
-          },
+          select: { id: true, name: true, email: true },
         },
       },
     });
 
     if (!post) {
       throw new NotFoundException('Novidade não encontrada.');
+    }
+
+    // ✅ Verifica acesso quando o aviso tem visibilidade restrita
+    if (post.targetDepartmentId) {
+      const isAdmin = currentUser?.memberships?.some(
+        (m) =>
+          m.churchId === churchId &&
+          m.status === 'ACTIVE' &&
+          ['OWNER', 'ADMIN'].includes(m.role),
+      ) ?? false;
+
+      const isCreator = post.createdById === currentUser?.id;
+
+      if (!isAdmin && !isCreator && currentUser) {
+        const ministryIds = await this.getUserMinistryIds(currentUser.id, churchId);
+        const hasAccess = ministryIds.includes(post.targetDepartmentId);
+
+        if (!hasAccess) {
+          throw new ForbiddenException('Você não tem acesso a este aviso.');
+        }
+      }
     }
 
     return {
@@ -379,14 +413,9 @@ export class NewsService {
     const content = this.normalizeString(params.dto.content);
     const coverUrl = this.normalizeNullableString(params.dto.coverUrl);
     const type = this.normalizeType(params.dto.type);
-
     const active = params.dto.active ?? true;
-    const targetDepartmentId = this.normalizeNullableString(
-      params.dto.targetDepartmentId,
-    );
-    const targetDepartmentName = this.normalizeNullableString(
-      params.dto.targetDepartmentName,
-    );
+    const targetDepartmentId = this.normalizeNullableString(params.dto.targetDepartmentId);
+    const targetDepartmentName = this.normalizeNullableString(params.dto.targetDepartmentName);
     const expiresAt = this.normalizeDate(params.dto.expiresAt);
 
     if (!title || title.length < 3) {
@@ -401,12 +430,7 @@ export class NewsService {
 
     if (DEV) {
       console.log('🟦 [NewsService] create normalized =>', {
-        title,
-        type,
-        active,
-        targetDepartmentId,
-        targetDepartmentName,
-        expiresAt,
+        title, type, active, targetDepartmentId, targetDepartmentName, expiresAt,
       });
     }
 
@@ -419,22 +443,16 @@ export class NewsService {
         content,
         coverUrl,
         type,
-
         active,
         targetDepartmentId,
         targetDepartmentName,
         expiresAt,
-
         publishedAt: now,
         createdById: currentUser?.id || null,
       },
       include: {
         createdBy: {
-          select: {
-            id: true,
-            name: true,
-            email: true,
-          },
+          select: { id: true, name: true, email: true },
         },
       },
     });
@@ -455,20 +473,13 @@ export class NewsService {
     const currentUser = await this.resolveCurrentUser(params.user);
 
     const churchId = await this.resolveChurchId(
-      {
-        churchId: params.churchId,
-        bodyChurchId: params.dto.churchId,
-      },
+      { churchId: params.churchId, bodyChurchId: params.dto.churchId },
       currentUser,
       params.user,
     );
 
     if (DEV) {
-      console.log('🟦 [NewsService] update =>', {
-        id: params.id,
-        churchId,
-        dto: params.dto,
-      });
+      console.log('🟦 [NewsService] update =>', { id: params.id, churchId, dto: params.dto });
     }
 
     if (!churchId) {
@@ -484,10 +495,7 @@ export class NewsService {
     }
 
     const existingPost = await this.prisma.newsPost.findFirst({
-      where: {
-        id: params.id,
-        churchId,
-      },
+      where: { id: params.id, churchId },
     });
 
     if (!existingPost) {
@@ -515,9 +523,7 @@ export class NewsService {
         : existingPost.type;
 
     const active =
-      params.dto.active !== undefined
-        ? params.dto.active
-        : existingPost.active;
+      params.dto.active !== undefined ? params.dto.active : existingPost.active;
 
     const targetDepartmentId =
       params.dto.targetDepartmentId !== undefined
@@ -546,40 +552,20 @@ export class NewsService {
 
     if (DEV) {
       console.log('🟦 [NewsService] update normalized =>', {
-        title,
-        type,
-        active,
-        targetDepartmentId,
-        targetDepartmentName,
-        expiresAt,
+        title, type, active, targetDepartmentId, targetDepartmentName, expiresAt,
       });
     }
 
     const updated = await this.prisma.newsPost.update({
-      where: {
-        id: existingPost.id,
-      },
+      where: { id: existingPost.id },
       data: {
-        title,
-        content,
-        coverUrl,
-        type,
-
-        active,
-        targetDepartmentId,
-        targetDepartmentName,
-        expiresAt,
-
-        // Não atualiza publishedAt na edição.
+        title, content, coverUrl, type, active,
+        targetDepartmentId, targetDepartmentName, expiresAt,
         updatedAt: new Date(),
       },
       include: {
         createdBy: {
-          select: {
-            id: true,
-            name: true,
-            email: true,
-          },
+          select: { id: true, name: true, email: true },
         },
       },
     });
@@ -591,7 +577,11 @@ export class NewsService {
     };
   }
 
-  async remove(params: { id: string; user?: RequestUser; churchId?: string }) {
+  async remove(params: {
+    id: string;
+    user?: RequestUser;
+    churchId?: string;
+  }) {
     const currentUser = await this.resolveCurrentUser(params.user);
 
     const churchId = await this.resolveChurchId(
@@ -613,21 +603,14 @@ export class NewsService {
     }
 
     const existingPost = await this.prisma.newsPost.findFirst({
-      where: {
-        id: params.id,
-        churchId,
-      },
+      where: { id: params.id, churchId },
     });
 
     if (!existingPost) {
       throw new NotFoundException('Novidade não encontrada.');
     }
 
-    await this.prisma.newsPost.delete({
-      where: {
-        id: existingPost.id,
-      },
-    });
+    await this.prisma.newsPost.delete({ where: { id: existingPost.id } });
 
     return {
       success: true,

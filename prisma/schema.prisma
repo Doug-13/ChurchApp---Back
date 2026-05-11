@@ -8,7 +8,366 @@ datasource db {
   directUrl = env("DIRECT_URL")
 }
 
-// ─── Enums ────────────────────────────────────────────────────────────────────
+model User {
+  id                  String           @id @default(cuid())
+  firebaseUid         String           @unique
+  email               String?
+  name                String?
+  photoUrl            String?
+  createdAt           DateTime         @default(now())
+  updatedAt           DateTime         @updatedAt
+  activeChurchId      String?
+  birthday            DateTime?
+  city                String?          @db.VarChar(80)
+  neighborhood        String?          @db.VarChar(80)
+  number              String?          @db.VarChar(20)
+  phone               String?          @db.VarChar(40)
+  street              String?          @db.VarChar(120)
+  cellMeetingsCreated CellMeeting[]    @relation("CellMeetingCreatedBy")
+  memberships         ChurchMember[]
+  eventsCreated       Event[]          @relation("EventCreatedBy")
+  members             Member[]
+  ministryLinks       MinistryMember[]
+  newsCreated         NewsPost[]       @relation("NewsCreatedBy")
+  notifications       Notification[]   @relation("UserNotifications")
+  schedulesCreated    Schedule[]       @relation("ScheduleCreatedBy")
+  activeChurch        Church?          @relation("ActiveChurch", fields: [activeChurchId], references: [id])
+
+  @@index([activeChurchId])
+  @@index([birthday])
+  @@index([city, neighborhood])
+}
+
+model Church {
+  id               String         @id @default(cuid())
+  name             String
+  slug             String         @unique
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+  about            String?
+  city             String?
+  isPublic         Boolean        @default(true)
+  requiresApproval Boolean        @default(false)
+  state            String?
+  acceptingMembers Boolean        @default(true)
+  address          Json?
+  cnpj             String?
+  email            String?
+  logoUrl          String?
+  phone            String?
+  serviceTimes     String?
+  site             String?
+  social           Json?
+  cells            Cell[]
+  cellMeetings     CellMeeting[]
+  members          ChurchMember[]
+  events           Event[]
+  roster           Member[]
+  ministries       Ministry[]
+  news             NewsPost[]
+  notifications    Notification[] @relation("ChurchNotifications")
+  schedules        Schedule[]
+  activeUsers      User[]         @relation("ActiveChurch")
+
+  @@index([isPublic])
+  @@index([city, state])
+}
+
+model ChurchMember {
+  id        String             @id @default(cuid())
+  churchId  String
+  userId    String
+  role      ChurchRole         @default(MEMBER)
+  createdAt DateTime           @default(now())
+  status    ChurchMemberStatus @default(ACTIVE)
+  updatedAt DateTime           @updatedAt
+  church    Church             @relation(fields: [churchId], references: [id], onDelete: Cascade)
+  user      User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([churchId, userId])
+  @@index([userId])
+  @@index([churchId, status])
+}
+
+model Member {
+  id                String                @id @default(cuid())
+  churchId          String
+  userId            String?
+  fullName          String
+  phone             String?
+  photoUrl          String?
+  status            MemberStatus          @default(ACTIVE)
+  createdAt         DateTime              @default(now())
+  updatedAt         DateTime              @updatedAt
+  leaderOfCells     Cell[]                @relation("CellLeader")
+  viceLeaderOfCells Cell[]                @relation("CellViceLeader")
+  meetingPresences  CellMeetingPresence[]
+  cellLinks         CellMember[]
+  eventAssignments  EventAssignment[]
+  church            Church                @relation(fields: [churchId], references: [id], onDelete: Cascade)
+  user              User?                 @relation(fields: [userId], references: [id])
+  assignments       ScheduleAssignment[]
+
+  @@index([churchId])
+  @@index([userId])
+}
+
+model Cell {
+  id            String        @id @default(cuid())
+  churchId      String
+  name          String
+  description   String?
+  meetingDay    String?
+  meetingTime   String?
+  leaderId      String?
+  viceLeaderId  String?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  city          String?
+  complement    String?
+  neighborhood  String?
+  number        String?
+  reference     String?
+  street        String?
+  type          String?       @db.VarChar(40)
+  galleryUrls   String[]      @default([])
+  photoUrl      String?
+  templateColor String?       @db.VarChar(16)
+  church        Church        @relation(fields: [churchId], references: [id], onDelete: Cascade)
+  leader        Member?       @relation("CellLeader", fields: [leaderId], references: [id])
+  viceLeader    Member?       @relation("CellViceLeader", fields: [viceLeaderId], references: [id])
+  meetings      CellMeeting[]
+  members       CellMember[]
+
+  @@index([churchId])
+  @@index([churchId, city])
+  @@index([churchId, neighborhood])
+  @@index([churchId, type])
+}
+
+model CellMember {
+  id        String   @id @default(cuid())
+  cellId    String
+  memberId  String
+  createdAt DateTime @default(now())
+  cell      Cell     @relation(fields: [cellId], references: [id], onDelete: Cascade)
+  member    Member   @relation(fields: [memberId], references: [id], onDelete: Cascade)
+
+  @@unique([cellId, memberId])
+  @@index([memberId])
+}
+
+model Schedule {
+  id          String               @id @default(cuid())
+  churchId    String
+  title       String
+  date        DateTime
+  notes       String?
+  createdById String?
+  createdAt   DateTime             @default(now())
+  church      Church               @relation(fields: [churchId], references: [id], onDelete: Cascade)
+  createdBy   User?                @relation("ScheduleCreatedBy", fields: [createdById], references: [id])
+  assignments ScheduleAssignment[]
+
+  @@index([churchId])
+  @@index([date])
+}
+
+model ScheduleAssignment {
+  id         String   @id @default(cuid())
+  scheduleId String
+  memberId   String
+  roleName   String
+  member     Member   @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  schedule   Schedule @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+
+  @@index([scheduleId])
+  @@index([memberId])
+}
+
+model NewsPost {
+  id                   String    @id @default(cuid())
+  churchId             String
+  title                String
+  content              String
+  coverUrl             String?
+  publishedAt          DateTime
+  createdById          String?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+  type                 String
+  active               Boolean   @default(true)
+  targetDepartmentId   String?
+  targetDepartmentName String?
+  expiresAt            DateTime?
+  church               Church    @relation(fields: [churchId], references: [id], onDelete: Cascade)
+  createdBy            User?     @relation("NewsCreatedBy", fields: [createdById], references: [id])
+
+  @@index([churchId])
+  @@index([churchId, active])
+  @@index([churchId, targetDepartmentId])
+  @@index([expiresAt])
+  @@index([churchId], map: "idx_news_churchId")
+}
+
+model Notification {
+  id        String           @id @default(cuid())
+  userId    String
+  churchId  String?
+  type      NotificationType
+  title     String           @db.VarChar(200)
+  body      String?          @db.VarChar(500)
+  iconKey   String?          @db.VarChar(60)
+  color     String?          @db.VarChar(16)
+  refType   String?          @db.VarChar(40)
+  refId     String?          @db.VarChar(40)
+  read      Boolean          @default(false)
+  readAt    DateTime?
+  createdAt DateTime         @default(now())
+  church    Church?          @relation("ChurchNotifications", fields: [churchId], references: [id])
+  user      User             @relation("UserNotifications", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, read])
+  @@index([userId, createdAt])
+  @@index([churchId])
+}
+
+model Ministry {
+  id              String           @id @default(cuid())
+  churchId        String
+  name            String
+  description     String?
+  color           String           @db.VarChar(16)
+  icon            String?
+  templateKey     String?
+  customTypeLabel String?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  eventLinks      EventMinistry[]
+  church          Church           @relation(fields: [churchId], references: [id], onDelete: Cascade)
+  members         MinistryMember[]
+
+  @@unique([churchId, name])
+  @@index([churchId])
+}
+
+model MinistryMember {
+  id         String   @id @default(cuid())
+  ministryId String
+  userId     String
+  roleName   String
+  createdAt  DateTime @default(now())
+  ministry   Ministry @relation(fields: [ministryId], references: [id], onDelete: Cascade)
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([ministryId, userId])
+  @@index([userId])
+  @@index([ministryId])
+}
+
+model Event {
+  id              String            @id @default(cuid())
+  churchId        String
+  title           String
+  description     String?
+  dateLabel       String            @db.VarChar(10)
+  timeLabel       String?           @db.VarChar(5)
+  location        String?
+  coverImageUrl   String?
+  galleryUrls     String[]          @default([])
+  blocks          Json?
+  visibility      Json?
+  createdById     String?
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+  excludedUserIds String[]          @default([])
+  color           String?           @db.VarChar(16)
+  church          Church            @relation(fields: [churchId], references: [id], onDelete: Cascade)
+  createdBy       User?             @relation("EventCreatedBy", fields: [createdById], references: [id])
+  assignments     EventAssignment[]
+  ministries      EventMinistry[]
+
+  @@index([churchId, dateLabel])
+  @@index([createdById])
+}
+
+model EventMinistry {
+  eventId    String
+  ministryId String
+  createdAt  DateTime @default(now())
+  event      Event    @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  ministry   Ministry @relation(fields: [ministryId], references: [id], onDelete: Cascade)
+
+  @@id([eventId, ministryId])
+  @@index([ministryId])
+}
+
+model EventAssignment {
+  id        String                @id @default(cuid())
+  eventId   String
+  memberId  String
+  userId    String?
+  roleName  String
+  status    EventAssignmentStatus @default(PENDING)
+  notes     String?
+  createdAt DateTime              @default(now())
+  updatedAt DateTime              @updatedAt
+  event     Event                 @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  member    Member                @relation(fields: [memberId], references: [id], onDelete: Cascade)
+
+  @@unique([eventId, memberId])
+  @@index([eventId])
+  @@index([memberId])
+  @@index([userId])
+}
+
+model CellMeeting {
+  id               String                @id @default(cuid())
+  cellId           String
+  churchId         String
+  meetingDate      DateTime
+  meetingDateLabel String                @db.VarChar(10)
+  meetingTime      String?               @db.VarChar(5)
+  notes            String?
+  createdById      String?
+  createdAt        DateTime              @default(now())
+  updatedAt        DateTime              @updatedAt
+  cell             Cell                  @relation(fields: [cellId], references: [id], onDelete: Cascade)
+  church           Church                @relation(fields: [churchId], references: [id], onDelete: Cascade)
+  createdBy        User?                 @relation("CellMeetingCreatedBy", fields: [createdById], references: [id])
+  presences        CellMeetingPresence[]
+  visitors         CellMeetingVisitor[]
+
+  @@unique([cellId, meetingDateLabel])
+  @@index([churchId, meetingDateLabel])
+  @@index([cellId, meetingDateLabel])
+  @@index([createdById])
+}
+
+model CellMeetingPresence {
+  id        String      @id @default(cuid())
+  meetingId String
+  memberId  String
+  present   Boolean     @default(true)
+  createdAt DateTime    @default(now())
+  meeting   CellMeeting @relation(fields: [meetingId], references: [id], onDelete: Cascade)
+  member    Member      @relation(fields: [memberId], references: [id], onDelete: Cascade)
+
+  @@unique([meetingId, memberId])
+  @@index([memberId])
+}
+
+model CellMeetingVisitor {
+  id        String      @id @default(cuid())
+  meetingId String
+  name      String      @db.VarChar(120)
+  phone     String?     @db.VarChar(40)
+  present   Boolean     @default(true)
+  createdAt DateTime    @default(now())
+  meeting   CellMeeting @relation(fields: [meetingId], references: [id], onDelete: Cascade)
+
+  @@index([meetingId])
+}
 
 enum ChurchRole {
   OWNER
@@ -35,447 +394,11 @@ enum EventAssignmentStatus {
 }
 
 enum NotificationType {
-  NEWS          // Novo aviso publicado
-  EVENT         // Novo evento criado / atualizado
-  EVENT_INVITE  // Membro escalado em evento
-  CELL_MEETING  // Reunião de célula registrada
-  SCHEDULE      // Escala publicada / atribuição
-  MEMBER_JOIN   // Novo membro aguardando aprovação (admins)
-  SYSTEM        // Mensagens do sistema / church
-}
-
-// ─── Models ───────────────────────────────────────────────────────────────────
-
-model User {
-  id          String  @id @default(cuid())
-  firebaseUid String  @unique
-  email       String?
-  name        String?
-  photoUrl    String?
-
-  phone        String?   @db.VarChar(40)
-  birthday     DateTime?
-  city         String?   @db.VarChar(80)
-  neighborhood String?   @db.VarChar(80)
-  street       String?   @db.VarChar(120)
-  number       String?   @db.VarChar(20)
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  activeChurchId String?
-  activeChurch   Church? @relation("ActiveChurch", fields: [activeChurchId], references: [id], onDelete: SetNull)
-
-  memberships         ChurchMember[]
-  members             Member[]
-  schedulesCreated    Schedule[]       @relation("ScheduleCreatedBy")
-  newsCreated         NewsPost[]       @relation("NewsCreatedBy")
-  ministryLinks       MinistryMember[]
-  eventsCreated       Event[]          @relation("EventCreatedBy")
-  cellMeetingsCreated CellMeeting[]    @relation("CellMeetingCreatedBy")
-  notifications Notification[] @relation("UserNotifications")
-
-  @@index([activeChurchId])
-  @@index([birthday])
-  @@index([city, neighborhood])
-}
-
-model Church {
-  id   String @id @default(cuid())
-  name String
-  slug String @unique
-
-  logoUrl          String?
-  cnpj             String?
-  phone            String?
-  email            String?
-  site             String?
-  about            String?
-  serviceTimes     String?
-  acceptingMembers Boolean @default(true)
-
-  address Json?
-  social  Json?
-
-  city  String?
-  state String?
-
-  isPublic         Boolean @default(true)
-  requiresApproval Boolean @default(false)
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  activeUsers  User[]         @relation("ActiveChurch")
-  members      ChurchMember[]
-  roster       Member[]
-  cells        Cell[]
-  schedules    Schedule[]
-  news         NewsPost[]
-  ministries   Ministry[]
-  events       Event[]
-  cellMeetings CellMeeting[]
-  notifications Notification[] @relation("ChurchNotifications")
-  
-  @@index([isPublic])
-  @@index([city, state])
-}
-
-model ChurchMember {
-  id       String @id @default(cuid())
-  churchId String
-  userId   String
-
-  role   ChurchRole         @default(MEMBER)
-  status ChurchMemberStatus @default(ACTIVE)
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  church Church @relation(fields: [churchId], references: [id], onDelete: Cascade)
-  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
-
-  @@unique([churchId, userId])
-  @@index([userId])
-  @@index([churchId, status])
-}
-
-model Member {
-  id       String  @id @default(cuid())
-  churchId String
-  userId   String?
-
-  fullName String
-  phone    String?
-  photoUrl String?
-  status   MemberStatus @default(ACTIVE)
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  church Church @relation(fields: [churchId], references: [id], onDelete: Cascade)
-  user   User?  @relation(fields: [userId], references: [id], onDelete: SetNull)
-
-  cellLinks         CellMember[]
-  assignments       ScheduleAssignment[]
-  leaderOfCells     Cell[]                @relation("CellLeader")
-  viceLeaderOfCells Cell[]                @relation("CellViceLeader")
-  meetingPresences  CellMeetingPresence[]
-  eventAssignments  EventAssignment[] // ← novo
-
-  @@index([churchId])
-  @@index([userId])
-}
-
-model Cell {
-  id          String  @id @default(cuid())
-  churchId    String
-  name        String
-  description String?
-
-  meetingDay  String?
-  meetingTime String?
-
-  type         String? @db.VarChar(40)
-  city         String?
-  neighborhood String?
-  street       String?
-  number       String?
-  complement   String?
-  reference    String?
-
-  photoUrl      String?
-  templateColor String?  @db.VarChar(16)
-  galleryUrls   String[] @default([])
-
-  leaderId     String?
-  viceLeaderId String?
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  church     Church  @relation(fields: [churchId], references: [id], onDelete: Cascade)
-  leader     Member? @relation("CellLeader", fields: [leaderId], references: [id], onDelete: SetNull)
-  viceLeader Member? @relation("CellViceLeader", fields: [viceLeaderId], references: [id], onDelete: SetNull)
-
-  members  CellMember[]
-  meetings CellMeeting[]
-
-  @@index([churchId])
-  @@index([churchId, city])
-  @@index([churchId, neighborhood])
-  @@index([churchId, type])
-}
-
-model CellMember {
-  id       String @id @default(cuid())
-  cellId   String
-  memberId String
-
-  createdAt DateTime @default(now())
-
-  cell   Cell   @relation(fields: [cellId], references: [id], onDelete: Cascade)
-  member Member @relation(fields: [memberId], references: [id], onDelete: Cascade)
-
-  @@unique([cellId, memberId])
-  @@index([memberId])
-}
-
-model Schedule {
-  id       String   @id @default(cuid())
-  churchId String
-  title    String
-  date     DateTime
-  notes    String?
-
-  createdById String?
-  createdBy   User?   @relation("ScheduleCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
-
-  church      Church               @relation(fields: [churchId], references: [id], onDelete: Cascade)
-  assignments ScheduleAssignment[]
-
-  createdAt DateTime @default(now())
-
-  @@index([churchId])
-  @@index([date])
-}
-
-model ScheduleAssignment {
-  id         String @id @default(cuid())
-  scheduleId String
-  memberId   String
-  roleName   String
-
-  schedule Schedule @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
-  member   Member   @relation(fields: [memberId], references: [id], onDelete: Cascade)
-
-  @@index([scheduleId])
-  @@index([memberId])
-}
-
-model NewsPost {
-  id       String  @id @default(cuid())
-  churchId String
-  title    String
-  content  String
-  coverUrl String?
-  type     String
-
-  active               Boolean   @default(true)
-  targetDepartmentId   String?
-  targetDepartmentName String?
-  expiresAt            DateTime?
-
-  publishedAt DateTime
-  createdById String?
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
-
-  church    Church @relation(fields: [churchId], references: [id], onDelete: Cascade)
-  createdBy User?  @relation("NewsCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
-
-  @@index([churchId])
-  @@index([churchId, active])
-  @@index([churchId, targetDepartmentId])
-  @@index([expiresAt])
-}
-
-model Notification {
-  id       String @id @default(cuid())
-  userId   String
-  churchId String?
-
-  type    NotificationType
-  title   String           @db.VarChar(200)
-  body    String?          @db.VarChar(500)
-  iconKey String?          @db.VarChar(60)  // chave para ícone/cor no front-end
-  color   String?          @db.VarChar(16)
-
-  // Referência opcional ao objeto relacionado (para deep-link)
-  refType String? @db.VarChar(40)  // "news" | "event" | "cell_meeting" | "schedule"
-  refId   String? @db.VarChar(40)
-
-  read    Boolean  @default(false)
-  readAt  DateTime?
-
-  createdAt DateTime @default(now())
-
-  user   User    @relation("UserNotifications", fields: [userId], references: [id], onDelete: Cascade)
-  church Church? @relation("ChurchNotifications", fields: [churchId], references: [id], onDelete: SetNull)
-
-  @@index([userId, read])
-  @@index([userId, createdAt])
-  @@index([churchId])
-}
-
-model Ministry {
-  id       String @id @default(cuid())
-  churchId String
-
-  name        String
-  description String?
-  color       String  @db.VarChar(16)
-  icon        String?
-
-  templateKey     String?
-  customTypeLabel String?
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  church     Church           @relation(fields: [churchId], references: [id], onDelete: Cascade)
-  members    MinistryMember[]
-  eventLinks EventMinistry[]
-
-  @@unique([churchId, name])
-  @@index([churchId])
-}
-
-model MinistryMember {
-  id         String @id @default(cuid())
-  ministryId String
-  userId     String
-
-  roleName  String
-  createdAt DateTime @default(now())
-
-  ministry Ministry @relation(fields: [ministryId], references: [id], onDelete: Cascade)
-  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-
-  @@unique([ministryId, userId])
-  @@index([userId])
-  @@index([ministryId])
-}
-
-model Event {
-  id       String @id @default(cuid())
-  churchId String
-
-  title       String
-  description String?
-
-  dateLabel String  @db.VarChar(10)
-  timeLabel String? @db.VarChar(5)
-
-  location      String?
-  coverImageUrl String?
-  galleryUrls   String[] @default([])
-
-  blocks     Json?
-  visibility Json?
-
-  excludedUserIds String[] @default([])
-
-  createdById String?
-  createdBy   User?   @relation("EventCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
-
-  color String? @db.VarChar(16)  
-
-  church      Church            @relation(fields: [churchId], references: [id], onDelete: Cascade)
-  ministries  EventMinistry[]
-  assignments EventAssignment[] // ← novo
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  @@index([churchId, dateLabel])
-  @@index([createdById])
-}
-
-model EventMinistry {
-  eventId    String
-  ministryId String
-
-  createdAt DateTime @default(now())
-
-  event    Event    @relation(fields: [eventId], references: [id], onDelete: Cascade)
-  ministry Ministry @relation(fields: [ministryId], references: [id], onDelete: Cascade)
-
-  @@id([eventId, ministryId])
-  @@index([ministryId])
-}
-
-// ─── Novo: escala de membros por evento ──────────────────────────────────────
-
-model EventAssignment {
-  id       String  @id @default(cuid())
-  eventId  String
-  memberId String
-  userId   String? // denormalizado para facilitar queries por usuário
-
-  roleName String
-  status   EventAssignmentStatus @default(PENDING)
-  notes    String?
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  event  Event  @relation(fields: [eventId], references: [id], onDelete: Cascade)
-  member Member @relation(fields: [memberId], references: [id], onDelete: Cascade)
-
-  @@unique([eventId, memberId])
-  @@index([eventId])
-  @@index([memberId])
-  @@index([userId])
-}
-
-// ─── Cell meetings ────────────────────────────────────────────────────────────
-
-model CellMeeting {
-  id       String @id @default(cuid())
-  cellId   String
-  churchId String
-
-  meetingDate      DateTime
-  meetingDateLabel String   @db.VarChar(10)
-  meetingTime      String?  @db.VarChar(5)
-
-  notes String?
-
-  createdById String?
-  createdBy   User?   @relation("CellMeetingCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
-
-  cell   Cell   @relation(fields: [cellId], references: [id], onDelete: Cascade)
-  church Church @relation(fields: [churchId], references: [id], onDelete: Cascade)
-
-  presences CellMeetingPresence[]
-  visitors  CellMeetingVisitor[]
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  @@unique([cellId, meetingDateLabel])
-  @@index([churchId, meetingDateLabel])
-  @@index([cellId, meetingDateLabel])
-  @@index([createdById])
-}
-
-model CellMeetingPresence {
-  id        String  @id @default(cuid())
-  meetingId String
-  memberId  String
-  present   Boolean @default(true)
-
-  createdAt DateTime @default(now())
-
-  meeting CellMeeting @relation(fields: [meetingId], references: [id], onDelete: Cascade)
-  member  Member      @relation(fields: [memberId], references: [id], onDelete: Cascade)
-
-  @@unique([meetingId, memberId])
-  @@index([memberId])
-}
-
-model CellMeetingVisitor {
-  id        String @id @default(cuid())
-  meetingId String
-
-  name    String  @db.VarChar(120)
-  phone   String? @db.VarChar(40)
-  present Boolean @default(true)
-
-  createdAt DateTime @default(now())
-
-  meeting CellMeeting @relation(fields: [meetingId], references: [id], onDelete: Cascade)
-
-  @@index([meetingId])
+  NEWS
+  EVENT
+  EVENT_INVITE
+  CELL_MEETING
+  SCHEDULE
+  MEMBER_JOIN
+  SYSTEM
 }

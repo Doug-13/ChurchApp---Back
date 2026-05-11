@@ -13,7 +13,7 @@ import { UpdateChurchProfileDto } from "./dto/update-church-profile.dto";
 
 @Injectable()
 export class ChurchesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService) { }
 
   // ===========================================================================
   // HELPERS
@@ -344,27 +344,27 @@ export class ChurchesService {
           isPublic: true,
           ...(term
             ? {
-                OR: [
-                  {
-                    name: {
-                      contains: term,
-                      mode: Prisma.QueryMode.insensitive,
-                    },
+              OR: [
+                {
+                  name: {
+                    contains: term,
+                    mode: Prisma.QueryMode.insensitive,
                   },
-                  {
-                    city: {
-                      contains: term,
-                      mode: Prisma.QueryMode.insensitive,
-                    },
+                },
+                {
+                  city: {
+                    contains: term,
+                    mode: Prisma.QueryMode.insensitive,
                   },
-                  {
-                    state: {
-                      contains: term,
-                      mode: Prisma.QueryMode.insensitive,
-                    },
+                },
+                {
+                  state: {
+                    contains: term,
+                    mode: Prisma.QueryMode.insensitive,
                   },
-                ],
-              }
+                },
+              ],
+            }
             : {}),
         },
         orderBy: { createdAt: "desc" },
@@ -771,6 +771,15 @@ export class ChurchesService {
           social: true,
           createdAt: true,
           updatedAt: true,
+
+          // ✅ ADICIONADO — conta apenas membros ATIVOS
+          _count: {
+            select: {
+              members: {
+                where: { status: ChurchMemberStatus.ACTIVE },
+              },
+            },
+          },
         },
       });
 
@@ -778,7 +787,12 @@ export class ChurchesService {
         throw new NotFoundException("Igreja não encontrada.");
       }
 
-      return church;
+      // Retorna membersCount no nível raiz para facilitar o consumo no frontend
+      const { _count, ...rest } = church as any;
+      return {
+        ...rest,
+        membersCount: _count?.members ?? 0,
+      };
     } catch (error) {
       if (error instanceof NotFoundException) {
         throw error;
@@ -845,10 +859,10 @@ export class ChurchesService {
 
         ...((dto as any)?.serviceTimes !== undefined
           ? {
-              serviceTimes: this.normalizeOptionalString(
-                (dto as any).serviceTimes,
-              ),
-            }
+            serviceTimes: this.normalizeOptionalString(
+              (dto as any).serviceTimes,
+            ),
+          }
           : {}),
 
         ...((dto as any)?.isPublic !== undefined
@@ -955,23 +969,23 @@ export class ChurchesService {
         status: ChurchMemberStatus.ACTIVE,
         ...(term
           ? {
-              user: {
-                OR: [
-                  {
-                    name: {
-                      contains: term,
-                      mode: Prisma.QueryMode.insensitive,
-                    },
+            user: {
+              OR: [
+                {
+                  name: {
+                    contains: term,
+                    mode: Prisma.QueryMode.insensitive,
                   },
-                  {
-                    email: {
-                      contains: term,
-                      mode: Prisma.QueryMode.insensitive,
-                    },
+                },
+                {
+                  email: {
+                    contains: term,
+                    mode: Prisma.QueryMode.insensitive,
                   },
-                ],
-              },
-            }
+                },
+              ],
+            },
+          }
           : {}),
       };
 
@@ -980,9 +994,9 @@ export class ChurchesService {
         take: take + 1,
         ...(cursor
           ? {
-              cursor: { id: cursor },
-              skip: 1,
-            }
+            cursor: { id: cursor },
+            skip: 1,
+          }
           : {}),
         orderBy: [
           {

@@ -9,36 +9,27 @@ import { PrismaService } from "../prisma/prisma.service";
 
 @Injectable()
 export class UsersService {
-  constructor(private readonly prisma: PrismaService) { }
+  constructor(private readonly prisma: PrismaService) {}
 
   private log(message: string, data?: any) {
     if (data !== undefined) {
       console.log(`🟦 [UsersService] ${message}`, data);
       return;
     }
-
     console.log(`🟦 [UsersService] ${message}`);
   }
 
+  // ✅ Resolve churchId ativo — tenta activeChurchId, depois ChurchMember ativo
   async requireActiveChurch(userId: string): Promise<string> {
     this.log("requireActiveChurch: input userId", userId);
 
     const user = await (this.prisma as any).user.findUnique({
-      where: {
-        id: userId,
-      },
+      where: { id: userId },
       select: {
         id: true,
         firebaseUid: true,
         email: true,
         name: true,
-        photoUrl: true,
-        phone: true,
-        birthday: true,
-        city: true,
-        neighborhood: true,
-        street: true,
-        number: true,
         activeChurchId: true,
       },
     });
@@ -49,90 +40,135 @@ export class UsersService {
       throw new NotFoundException("Usuário não encontrado.");
     }
 
-    if (!user.activeChurchId) {
-      throw new BadRequestException("Usuário não possui igreja ativa.");
+    // ✅ Tenta activeChurchId primeiro
+    let churchId = user.activeChurchId as string | null;
+
+    // ✅ Fallback: busca pelo ChurchMember ativo (tabela correta do schema)
+    if (!churchId) {
+      const activeMembership = await (this.prisma as any).churchMember.findFirst({
+        where: {
+          userId,
+          status: "ACTIVE",
+        },
+        select: { churchId: true },
+        orderBy: { createdAt: "desc" },
+      });
+
+      // ✅ Fallback 2: tenta pelo firebaseUid caso o userId salvo seja diferente
+      if (!activeMembership && user.firebaseUid) {
+        const membershipByFirebase = await (this.prisma as any).churchMember.findFirst({
+          where: {
+            userId: user.firebaseUid,
+            status: "ACTIVE",
+          },
+          select: { churchId: true },
+          orderBy: { createdAt: "desc" },
+        });
+
+        if (membershipByFirebase?.churchId) {
+          churchId = membershipByFirebase.churchId;
+          // ✅ Persiste o activeChurchId para as próximas chamadas
+          await (this.prisma as any).user.update({
+            where: { id: userId },
+            data: { activeChurchId: churchId },
+          });
+        }
+      } else if (activeMembership?.churchId) {
+        churchId = activeMembership.churchId;
+        // ✅ Persiste o activeChurchId para as próximas chamadas
+        await (this.prisma as any).user.update({
+          where: { id: userId },
+          data: { activeChurchId: churchId },
+        });
+      }
     }
 
-    const membership = await (this.prisma as any).member.findFirst({
+    this.log("requireActiveChurch: resolved churchId", churchId);
+
+    if (!churchId) {
+      throw new BadRequestException(
+        "Usuário não possui vínculo com nenhuma igreja ativa.",
+      );
+    }
+
+    // ✅ Verifica vínculo no ChurchMember (tabela correta)
+    const membership = await (this.prisma as any).churchMember.findFirst({
       where: {
-        churchId: user.activeChurchId,
-        userId: user.id,
+        churchId,
+        userId,
+        status: "ACTIVE",
       },
-      select: {
-        id: true,
-        churchId: true,
-        userId: true,
-        fullName: true,
-      },
+      select: { id: true, churchId: true, userId: true },
     });
 
-    this.log("requireActiveChurch: membership in activeChurch", membership);
+    // ✅ Fallback: verifica pelo firebaseUid
+    const membershipFinal =
+      membership ??
+      (user.firebaseUid
+        ? await (this.prisma as any).churchMember.findFirst({
+            where: {
+              churchId,
+              userId: user.firebaseUid,
+              status: "ACTIVE",
+            },
+            select: { id: true, churchId: true, userId: true },
+          })
+        : null);
 
-    if (!membership) {
+    this.log("requireActiveChurch: membership in activeChurch", membershipFinal);
+
+    if (!membershipFinal) {
       throw new BadRequestException(
         "Usuário não possui vínculo com a igreja ativa.",
       );
     }
 
-    return user.activeChurchId;
+    return churchId;
   }
 
   async resolveMemberIdInActiveChurch(
     userId: string,
     churchId: string,
   ): Promise<string | null> {
-    this.log("resolveMemberIdInActiveChurch: input", {
-      userId,
-      churchId,
-    });
+    this.log("resolveMemberIdInActiveChurch: input", { userId, churchId });
 
     const user = await (this.prisma as any).user.findUnique({
-      where: {
-        id: userId,
-      },
-      select: {
-        id: true,
-        firebaseUid: true,
-      },
+      where: { id: userId },
+      select: { id: true, firebaseUid: true },
     });
 
+    // Tenta na tabela member (legado)
     const memberByUserId = await (this.prisma as any).member.findFirst({
-      where: {
-        churchId,
-        userId,
-      },
-      select: {
-        id: true,
-        userId: true,
-        fullName: true,
-      },
+      where: { churchId, userId },
+      select: { id: true, userId: true, fullName: true },
     });
 
     if (memberByUserId?.id) {
-      this.log("resolveMemberIdInActiveChurch: found by userId", memberByUserId);
+      this.log("resolveMemberIdInActiveChurch: found by userId in member", memberByUserId);
       return memberByUserId.id;
     }
 
     if (user?.firebaseUid) {
       const memberByFirebaseUid = await (this.prisma as any).member.findFirst({
-        where: {
-          churchId,
-          userId: user.firebaseUid,
-        },
-        select: {
-          id: true,
-          userId: true,
-          fullName: true,
-        },
+        where: { churchId, userId: user.firebaseUid },
+        select: { id: true, userId: true, fullName: true },
       });
 
       if (memberByFirebaseUid?.id) {
-        this.log(
-          "resolveMemberIdInActiveChurch: found by firebaseUid",
-          memberByFirebaseUid,
-        );
+        this.log("resolveMemberIdInActiveChurch: found by firebaseUid in member", memberByFirebaseUid);
         return memberByFirebaseUid.id;
       }
+    }
+
+    // ✅ Fallback: tenta na tabela ChurchMember
+    const churchMemberByUserId = await (this.prisma as any).churchMember.findFirst({
+      where: { churchId, userId, status: "ACTIVE" },
+      select: { id: true, userId: true },
+    });
+
+    if (churchMemberByUserId?.id) {
+      this.log("resolveMemberIdInActiveChurch: found by userId in ChurchMember", churchMemberByUserId);
+      return churchMemberByUserId.id;
     }
 
     this.log("resolveMemberIdInActiveChurch: not found", {
@@ -148,9 +184,7 @@ export class UsersService {
     this.log("getMe: start userId", userId);
 
     const user = await (this.prisma as any).user.findUnique({
-      where: {
-        id: userId,
-      },
+      where: { id: userId },
       select: {
         id: true,
         firebaseUid: true,
@@ -173,31 +207,57 @@ export class UsersService {
       throw new NotFoundException("Usuário não encontrado.");
     }
 
-    this.log("getMe: result", user);
+    // ✅ Se não tem activeChurchId, tenta resolver pelo ChurchMember
+    if (!user.activeChurchId) {
+      const membership = await (this.prisma as any).churchMember.findFirst({
+        where: { userId, status: "ACTIVE" },
+        select: { churchId: true, role: true },
+        orderBy: { createdAt: "desc" },
+      });
 
-    return user;
+      if (membership?.churchId) {
+        await (this.prisma as any).user.update({
+          where: { id: userId },
+          data: { activeChurchId: membership.churchId },
+        });
+        (user as any).activeChurchId = membership.churchId;
+      }
+    }
+
+    // ✅ Retorna o membership/role junto para o AuthContext derivar isAdmin
+    const membership = await (this.prisma as any).churchMember.findFirst({
+      where: {
+        userId,
+        churchId: (user as any).activeChurchId,
+        status: "ACTIVE",
+      },
+      select: { role: true, status: true, churchId: true },
+    });
+
+    this.log("getMe: result", { ...user, membership });
+
+    return {
+      ...user,
+      membership: membership ?? null,
+    };
   }
 
   async updateMe(userId: string, data: any) {
-    this.log("updateMe: start", {
-      userId,
-      data,
-    });
+    this.log("updateMe: start", { userId, data });
 
     const payload: any = {};
 
-    if (data?.name !== undefined) payload.name = data.name;
-    if (data?.phone !== undefined) payload.phone = data.phone;
-    if (data?.photoUrl !== undefined) payload.photoUrl = data.photoUrl;
-    if (data?.city !== undefined) payload.city = data.city;
-    if (data?.neighborhood !== undefined) payload.neighborhood = data.neighborhood;
-    if (data?.street !== undefined) payload.street = data.street;
-    if (data?.number !== undefined) payload.number = data.number;
+    if (data?.name        !== undefined) payload.name         = data.name;
+    if (data?.phone       !== undefined) payload.phone        = data.phone;
+    if (data?.photoUrl    !== undefined) payload.photoUrl     = data.photoUrl;
+    if (data?.city        !== undefined) payload.city         = data.city;
+    if (data?.neighborhood!== undefined) payload.neighborhood = data.neighborhood;
+    if (data?.street      !== undefined) payload.street       = data.street;
+    if (data?.number      !== undefined) payload.number       = data.number;
 
     if (data?.birthday !== undefined) {
       payload.birthday = data.birthday ? new Date(data.birthday) : null;
     }
-
     if (data?.birthDate !== undefined) {
       payload.birthday = data.birthDate ? new Date(data.birthDate) : null;
     }
@@ -207,9 +267,7 @@ export class UsersService {
     }
 
     const updated = await (this.prisma as any).user.update({
-      where: {
-        id: userId,
-      },
+      where: { id: userId },
       data: payload,
       select: {
         id: true,
@@ -230,7 +288,6 @@ export class UsersService {
     });
 
     this.log("updateMe: updated", updated);
-
     return updated;
   }
 
@@ -241,10 +298,35 @@ export class UsersService {
 
     this.log("getChurchMembers: active churchId", churchId);
 
-    const members = await (this.prisma as any).member.findMany({
-      where: {
-        churchId,
+    // ✅ Busca na tabela ChurchMember (schema atual) com fallback para member (legado)
+    const churchMembers = await (this.prisma as any).churchMember.findMany({
+      where: { churchId, status: "ACTIVE" },
+      select: {
+        id: true,
+        churchId: true,
+        userId: true,
+        role: true,
+        status: true,
+        createdAt: true,
+        user: {
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            phone: true,
+            photoUrl: true,
+            birthday: true,
+          },
+        },
       },
+      orderBy: { createdAt: "asc" },
+    });
+
+    this.log("getChurchMembers: churchMembers count", churchMembers.length);
+
+    // ✅ Busca também na tabela member (legado) para não perder dados antigos
+    const legacyMembers = await (this.prisma as any).member.findMany({
+      where: { churchId },
       select: {
         id: true,
         churchId: true,
@@ -263,69 +345,64 @@ export class UsersService {
           },
         },
       },
-      orderBy: {
-        fullName: "asc",
-      },
+      orderBy: { fullName: "asc" },
     });
 
-    this.log(
-      "getChurchMembers: members raw",
-      members.map((member: any) => ({
-        id: member.id,
-        churchId: member.churchId,
-        userId: member.userId,
-        fullName: member.fullName,
-        phone: member.phone,
-        photoUrl: member.photoUrl,
-        user: member.user
-          ? {
-            id: member.user.id,
-            name: member.user.name,
-            email: member.user.email,
-            phone: member.user.phone,
-            photoUrl: member.user.photoUrl,
-            birthday: member.user.birthday,
-          }
-          : null,
-      })),
-    );
+    this.log("getChurchMembers: legacyMembers count", legacyMembers.length);
 
-    const result = members.map((member: any) => {
-      const birthday = member.user?.birthday ?? null;
+    // ✅ Mescla os dois — ChurchMember tem precedência, deduplicado por userId
+    const userIdsSeen = new Set<string>();
+    const result: any[] = [];
 
-      return {
-        id: member.id,
-        churchId: member.churchId,
-        userId: member.userId,
+    // Primeiro os ChurchMembers (dados mais recentes e com role/status corretos)
+    for (const cm of churchMembers) {
+      const uid = cm.userId;
+      if (uid) userIdsSeen.add(uid);
 
-        name: member.user?.name || member.fullName || "Membro sem nome",
-        fullName: member.user?.name || member.fullName || "Membro sem nome",
+      result.push({
+        id: cm.id,
+        churchId: cm.churchId,
+        userId: uid,
+        name: cm.user?.name || "Membro sem nome",
+        fullName: cm.user?.name || "Membro sem nome",
+        email: cm.user?.email || null,
+        phone: cm.user?.phone || null,
+        photoUrl: cm.user?.photoUrl || null,
+        birthday: cm.user?.birthday ?? null,
+        birthDate: cm.user?.birthday ?? null,
+        role: cm.role || "MEMBER",
+        status: cm.status || "ACTIVE",
+      });
+    }
 
-        email: member.user?.email || null,
-        phone: member.user?.phone || member.phone || null,
-        photoUrl: member.user?.photoUrl || member.photoUrl || null,
+    // Depois os legados não duplicados
+    for (const lm of legacyMembers) {
+      const uid = lm.userId;
+      if (uid && userIdsSeen.has(uid)) continue; // já foi pelo ChurchMember
+      if (uid) userIdsSeen.add(uid);
 
-        birthday,
-        birthDate: birthday,
-
-        // O model Member não tem role/status.
-        // Mantemos padrão para não quebrar o front.
+      result.push({
+        id: lm.id,
+        churchId: lm.churchId,
+        userId: uid,
+        name: lm.user?.name || lm.fullName || "Membro sem nome",
+        fullName: lm.user?.name || lm.fullName || "Membro sem nome",
+        email: lm.user?.email || null,
+        phone: lm.user?.phone || lm.phone || null,
+        photoUrl: lm.user?.photoUrl || lm.photoUrl || null,
+        birthday: lm.user?.birthday ?? null,
+        birthDate: lm.user?.birthday ?? null,
         role: "MEMBER",
         status: "ACTIVE",
-      };
-    });
+      });
+    }
 
-    this.log(
-      "getChurchMembers: result with birthday",
-      result.map((member: any) => ({
-        id: member.id,
-        userId: member.userId,
-        name: member.name,
-        birthday: member.birthday,
-        birthDate: member.birthDate,
-        photoUrl: member.photoUrl,
-      })),
+    // Ordena por nome
+    result.sort((a, b) =>
+      String(a.name).localeCompare(String(b.name), "pt-BR"),
     );
+
+    this.log("getChurchMembers: final count", result.length);
 
     return result;
   }
@@ -335,64 +412,26 @@ export class UsersService {
 
     this.log("getMyMinistries: using churchId", churchId);
 
-    const allLinksCount = await (this.prisma as any).ministryMember.count({
-      where: {
-        churchId,
-      },
-    });
-
-    this.log("getMyMinistries: links count by church", allLinksCount);
-
     const me = await (this.prisma as any).user.findUnique({
-      where: {
-        id: userId,
-      },
-      select: {
-        id: true,
-        firebaseUid: true,
-      },
-    });
-
-    const firebaseLinksCount = me?.firebaseUid
-      ? await (this.prisma as any).ministryMember.count({
-        where: {
-          userId: me.firebaseUid,
-        },
-      })
-      : 0;
-
-    this.log("getMyMinistries: links count by firebaseUid if mismatch", {
-      firebaseUid: me?.firebaseUid,
-      firebaseLinksCount,
+      where: { id: userId },
+      select: { id: true, firebaseUid: true },
     });
 
     const links = await (this.prisma as any).ministryMember.findMany({
       where: {
         churchId,
         OR: [
-          {
-            userId,
-          },
-          ...(me?.firebaseUid
-            ? [
-              {
-                userId: me.firebaseUid,
-              },
-            ]
-            : []),
+          { userId },
+          ...(me?.firebaseUid ? [{ userId: me.firebaseUid }] : []),
         ],
       },
-      include: {
-        ministry: true,
-      },
-      orderBy: {
-        createdAt: "desc",
-      },
+      include: { ministry: true },
+      orderBy: { createdAt: "desc" },
     });
 
-    this.log("getMyMinistries: links fetched filtered", links);
+    this.log("getMyMinistries: links fetched", links.length);
 
-    const mapped = links.map((x: any) => ({
+    return links.map((x: any) => ({
       id: x.ministry?.id || x.ministryId,
       ministryId: x.ministry?.id || x.ministryId,
       name: x.ministry?.name || x.ministryName || "Ministério",
@@ -401,58 +440,30 @@ export class UsersService {
       status: x.status || "ACTIVE",
       linkId: x.id,
     }));
-
-    this.log("getMyMinistries: mapped", mapped);
-
-    return mapped;
   }
 
   async getMyLeaderCells(userId: string) {
     const churchId = await this.requireActiveChurch(userId);
-
     const myMemberId = await this.resolveMemberIdInActiveChurch(userId, churchId);
 
     this.log("getMyLeaderCells: myMemberId", myMemberId);
 
     if (!myMemberId) {
-      return {
-        leaderCells: [],
-        viceLeaderCells: [],
-      };
+      return { leaderCells: [], viceLeaderCells: [] };
     }
 
     const [leaderCells, viceLeaderCells] = await Promise.all([
       (this.prisma as any).cell.findMany({
-        where: {
-          churchId,
-          leaderId: myMemberId,
-        },
-        include: {
-          leader: true,
-          viceLeader: true,
-        },
-        orderBy: {
-          name: "asc",
-        },
+        where: { churchId, leaderId: myMemberId },
+        include: { leader: true, viceLeader: true },
+        orderBy: { name: "asc" },
       }),
-
       (this.prisma as any).cell.findMany({
-        where: {
-          churchId,
-          viceLeaderId: myMemberId,
-        },
-        include: {
-          leader: true,
-          viceLeader: true,
-        },
-        orderBy: {
-          name: "asc",
-        },
+        where: { churchId, viceLeaderId: myMemberId },
+        include: { leader: true, viceLeader: true },
+        orderBy: { name: "asc" },
       }),
     ]);
-
-    this.log("getMyLeaderCells: leaderCells raw", leaderCells);
-    this.log("getMyLeaderCells: viceLeaderCells raw", viceLeaderCells);
 
     const norm = (cell: any) => ({
       id: cell.id,
@@ -481,46 +492,42 @@ export class UsersService {
 
     this.log("getMyDashboard: active churchId", churchId);
 
-    const myMember = await (this.prisma as any).member.findFirst({
-      where: {
-        churchId,
-        userId,
-      },
-      select: {
-        id: true,
-        churchId: true,
-        userId: true,
-        fullName: true,
-        phone: true,
-        photoUrl: true,
-      },
-    });
+    // ✅ Busca em ambas as tabelas
+    const myMember =
+      (await (this.prisma as any).member.findFirst({
+        where: { churchId, userId },
+        select: {
+          id: true, churchId: true, userId: true,
+          fullName: true, phone: true, photoUrl: true,
+        },
+      })) ??
+      (await (this.prisma as any).churchMember.findFirst({
+        where: { churchId, userId, status: "ACTIVE" },
+        select: {
+          id: true, churchId: true, userId: true,
+          role: true, status: true,
+        },
+      }));
 
     this.log("getMyDashboard: myMember", myMember);
 
     let myCell: any = null;
-
     if (myMember?.id) {
       const link = await (this.prisma as any).cellMember.findFirst({
-        where: {
-          memberId: myMember.id,
-        },
-        include: {
-          cell: true,
-        },
+        where: { memberId: myMember.id },
+        include: { cell: true },
       });
-
       myCell = link?.cell ?? null;
     }
 
-    this.log("getMyDashboard: myCell resolved", myCell);
+    this.log("getMyDashboard: myCell", myCell);
 
     const [ministries, leaderInfo] = await Promise.all([
       this.getMyMinistries(userId),
       this.getMyLeaderCells(userId),
     ]);
 
-    const result = {
+    return {
       churchId,
       member: myMember,
       cell: myCell,
@@ -528,10 +535,6 @@ export class UsersService {
       leaderCells: leaderInfo.leaderCells,
       viceLeaderCells: leaderInfo.viceLeaderCells,
     };
-
-    this.log("getMyDashboard: result", result);
-
-    return result;
   }
 
   async getMemberFull(requesterId: string, targetUserId: string) {
@@ -545,6 +548,7 @@ export class UsersService {
       throw new ForbiddenException("Sem igreja ativa.");
     }
 
+    // ✅ Verifica permissão no ChurchMember
     const membership = await (this.prisma as any).churchMember.findFirst({
       where: {
         userId: requesterId,
@@ -559,6 +563,7 @@ export class UsersService {
       throw new ForbiddenException("Sem permissão.");
     }
 
+    // ✅ Busca dados do membro alvo no ChurchMember
     const targetMembership = await (this.prisma as any).churchMember.findFirst({
       where: {
         userId: targetUserId,
@@ -575,16 +580,9 @@ export class UsersService {
     const user = await (this.prisma as any).user.findUnique({
       where: { id: targetUserId },
       select: {
-        id: true,
-        name: true,
-        email: true,
-        phone: true,
-        photoUrl: true,
-        birthday: true,
-        city: true,
-        neighborhood: true,
-        street: true,
-        number: true,
+        id: true, name: true, email: true, phone: true,
+        photoUrl: true, birthday: true, city: true,
+        neighborhood: true, street: true, number: true,
       },
     });
 
@@ -596,6 +594,4 @@ export class UsersService {
       status: targetMembership.status as string,
     };
   }
-
-
 }
