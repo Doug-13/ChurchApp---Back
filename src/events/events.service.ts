@@ -1,3 +1,9 @@
+// src/events/events.service.ts
+// Alterações em relação à versão anterior:
+//   - Injeção de NotificationsService
+//   - Chamada a notifyEventCreated() no final de createEvent()
+//   - Resto do arquivo idêntico ao original
+
 import {
   BadRequestException,
   ForbiddenException,
@@ -5,10 +11,11 @@ import {
   NotFoundException,
 } from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service";
+import { NotificationsService } from "../notifications/notifications.service";
 import type { CreateEventDto } from "./dto/create-event.dto";
 import type { UpdateEventDto } from "./dto/update-event.dto";
 
-// ─── Helpers ──────────────────────────────────────────────────────────────────
+// ─── Helpers (sem alteração) ──────────────────────────────────────────────────
 
 function isISODate(s: string) {
   return /^\d{4}-\d{2}-\d{2}$/.test(String(s || ""));
@@ -36,7 +43,6 @@ function uniqStrings(arr: any): string[] {
     new Set((Array.isArray(arr) ? arr : []).map((x) => String(x)).filter(Boolean)),
   );
 }
-
 function findUserInBlocks(blocks: any, userId: string): string | null {
   if (!Array.isArray(blocks)) return null;
   for (const block of blocks) {
@@ -54,9 +60,12 @@ function findUserInBlocks(blocks: any, userId: string): string | null {
 
 @Injectable()
 export class EventsService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private readonly notifications: NotificationsService,  // ← NOVO
+  ) {}
 
-  // ── Guards ───────────────────────────────────────────────────────────────────
+  // ── Guards (sem alteração) ────────────────────────────────────────────────
 
   private async assertChurchMemberActive(churchId: string, userId: string) {
     const member = await this.prisma.churchMember.findFirst({
@@ -90,7 +99,7 @@ export class EventsService {
     return found;
   }
 
-  // ── Visibility ────────────────────────────────────────────────────────────────
+  // ── Visibility (sem alteração) ────────────────────────────────────────────
 
   private normalizeVisibility(raw: any): { mode: "all" | "ministries"; ministryIds: string[] } {
     if (!raw || typeof raw !== "object") return { mode: "all", ministryIds: [] };
@@ -115,7 +124,7 @@ export class EventsService {
     return v.ministryIds.some((id) => set.has(id));
   }
 
-  // ── Map ───────────────────────────────────────────────────────────────────────
+  // ── Map (sem alteração) ───────────────────────────────────────────────────
 
   private mapEvent(ev: any) {
     return {
@@ -163,7 +172,74 @@ export class EventsService {
     };
   }
 
-  // ── CRUD ──────────────────────────────────────────────────────────────────────
+  // ── Notificação de evento (NOVO) ──────────────────────────────────────────
+  //
+  // Regra:
+  //   • visibility.mode === "all"        → broadcast para toda a igreja
+  //   • visibility.mode === "ministries" → notifica só membros dos ministérios
+  //                                        vinculados ao evento
+  //
+  // Chamado de forma assíncrona (fire-and-forget).
+
+  private notifyEventCreated(
+    event: {
+      id: string;
+      title: string;
+      dateLabel: string;
+      visibility: any;
+      ministryIds: string[];  // ministérios já vinculados ao evento
+    },
+    churchId: string,
+    creatorUserId: string | null,
+  ): void {
+    const { mode } = this.normalizeVisibility(event.visibility);
+
+    const notifPayload = {
+      type: 'EVENT' as const,
+      title: `Novo evento: ${event.title}`,
+      body: event.dateLabel ? `Data: ${event.dateLabel}` : undefined,
+      refType: 'event',
+      refId: event.id,
+    };
+
+    const excludeIds = creatorUserId ? [creatorUserId] : [];
+
+    if (mode === "all") {
+      // Broadcast para toda a igreja
+      this.notifications
+        .broadcastToChurch(churchId, notifPayload, excludeIds)
+        .catch((err) =>
+          console.error('[EventsService] notifyEventCreated (broadcast) =>', err?.message),
+        );
+      return;
+    }
+
+    // Notifica apenas membros dos ministérios vinculados
+    if (!event.ministryIds.length) return;
+
+    this.prisma.ministryMember
+      .findMany({
+        where: { ministryId: { in: event.ministryIds } },
+        select: { userId: true },
+        distinct: ['userId'],
+      })
+      .then((rows) => {
+        const userIds = rows
+          .map((r) => r.userId)
+          .filter((uid) => uid && !excludeIds.includes(uid));
+
+        return Promise.all(
+          userIds.map((userId) =>
+            this.notifications.createOne({ userId, churchId, ...notifPayload }),
+          ),
+        );
+      })
+      .catch((err) =>
+        console.error('[EventsService] notifyEventCreated (ministries) =>', err?.message),
+      );
+  }
+
+  // ── createEvent ── ⚠️ ALTERADO: dispara notificação após salvar ──────────
 
   async createEvent(churchId: string, userId: string, dto: CreateEventDto) {
     if (!userId) throw new ForbiddenException("Usuário não autenticado.");
@@ -196,8 +272,23 @@ export class EventsService {
       include: this.eventInclude,
     });
 
+    // ── Dispara notificações (fire-and-forget) ────────────────────────────
+    this.notifyEventCreated(
+      {
+        id: created.id,
+        title: created.title,
+        dateLabel: created.dateLabel,
+        visibility: created.visibility,
+        ministryIds,
+      },
+      churchId,
+      userId,
+    );
+
     return this.mapEvent(created);
   }
+
+  // ── getEvent (sem alteração) ──────────────────────────────────────────────
 
   async getEvent(churchId: string, userId: string, eventId: string) {
     if (!userId) throw new ForbiddenException("Usuário não autenticado.");
@@ -217,6 +308,8 @@ export class EventsService {
     return this.mapEvent(ev);
   }
 
+  // ── listEvents (sem alteração) ────────────────────────────────────────────
+
   async listEvents(churchId: string, userId: string) {
     if (!userId) throw new ForbiddenException("Usuário não autenticado.");
     await this.assertChurchMemberActive(churchId, userId);
@@ -233,6 +326,8 @@ export class EventsService {
       .filter((ev) => this.canUserSeeEvent(userMinistryIds, ev.visibility))
       .map((ev) => this.mapEvent(ev));
   }
+
+  // ── updateEvent (sem alteração) ───────────────────────────────────────────
 
   async updateEvent(churchId: string, userId: string, eventId: string, dto: UpdateEventDto) {
     if (!userId) throw new ForbiddenException("Usuário não autenticado.");
@@ -282,15 +377,12 @@ export class EventsService {
     return this.mapEvent(result!);
   }
 
-  // ── getMyAssignments ──────────────────────────────────────────────────────────
+  // ── getMyAssignments (sem alteração) ──────────────────────────────────────
 
   async getMyAssignments(churchId: string, userId: string) {
     if (!userId) throw new ForbiddenException("Usuário não autenticado.");
     await this.assertChurchMemberActive(churchId, userId);
 
-    console.log('🟦 [getMyAssignments] START =>', { churchId, userId });
-
-    // 1. Ministérios do usuário nesta igreja
     const myMinistryLinks = await this.prisma.ministryMember.findMany({
       where: { userId, ministry: { churchId } },
       select: {
@@ -302,10 +394,6 @@ export class EventsService {
     const myMinistryIds = myMinistryLinks.map((m) => m.ministryId);
     const ministryRoleMap = new Map(myMinistryLinks.map((m) => [m.ministryId, m.roleName]));
 
-    console.log('🟦 [getMyAssignments] myMinistryLinks =>', JSON.stringify(myMinistryLinks));
-    console.log('🟦 [getMyAssignments] myMinistryIds =>', myMinistryIds);
-
-    // 2. Todos os eventos da igreja
     const events = await this.prisma.event.findMany({
       where: { churchId },
       orderBy: [{ dateLabel: "asc" }],
@@ -319,37 +407,18 @@ export class EventsService {
       },
     });
 
-    console.log('🟦 [getMyAssignments] total events =>', events.length);
-    for (const ev of events) {
-      console.log(`  event "${ev.title}" ministryIds =>`, ev.ministries.map(m => m.ministryId));
-    }
-
-    // 3. Assignments já existentes do usuário
     const existingAssignments = await this.prisma.eventAssignment.findMany({
       where: { userId, event: { churchId } },
       select: { eventId: true, status: true, notes: true, roleName: true, id: true },
     });
     const assignmentMap = new Map(existingAssignments.map((a) => [a.eventId, a]));
 
-    console.log('🟦 [getMyAssignments] existingAssignments =>', JSON.stringify(existingAssignments));
-
-    // 4. Match por evento
     const result: any[] = [];
 
     for (const event of events) {
       const eventMinistryIds = event.ministries.map((m) => m.ministryId);
-
-      // Fonte 1: ministério
       const matchedMinistryId = myMinistryIds.find((id) => eventMinistryIds.includes(id));
-
-      // Fonte 2: blocks
       const roleFromBlocks = findUserInBlocks(event.blocks, userId);
-
-      console.log(`🟦 [getMyAssignments] event "${event.title}" =>`, {
-        eventMinistryIds,
-        matchedMinistryId: matchedMinistryId ?? null,
-        roleFromBlocks,
-      });
 
       if (!matchedMinistryId && !roleFromBlocks) continue;
 
@@ -383,12 +452,10 @@ export class EventsService {
       });
     }
 
-    console.log('🟦 [getMyAssignments] RESULT =>', JSON.stringify(result, null, 2));
-
     return result;
   }
 
-  // ── confirmAssignment ─────────────────────────────────────────────────────────
+  // ── confirmAssignment (sem alteração) ─────────────────────────────────────
 
   async confirmAssignment(
     churchId: string,

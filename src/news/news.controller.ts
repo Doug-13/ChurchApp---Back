@@ -29,18 +29,30 @@ type RequestWithUser = Request & {
 };
 
 @Controller('news')
-@UseGuards(AuthGuard)   // ← guard aplicado em todos os endpoints
+@UseGuards(AuthGuard)
 export class NewsController {
   constructor(private readonly newsService: NewsService) {}
+
+  // ── GET /news ──────────────────────────────────────────────────────────────
+  // Retorna avisos ativos e não expirados por padrão.
+  //
+  // Query params:
+  //   churchId       → filtra por igreja
+  //   q              → busca textual (título, conteúdo, departamento)
+  //   type           → filtra por tipo (GENERAL, URGENT, etc.)
+  //   take           → limite de registros (máx 100, padrão 50)
+  //   skip           → offset para paginação
+  //   includeExpired → "true" para incluir avisos expirados (apenas ADMIN/OWNER)
 
   @Get()
   async findAll(
     @Req() req: RequestWithUser,
-    @Query('churchId') churchId?: string,
-    @Query('q') q?: string,
-    @Query('type') type?: string,
-    @Query('take') take?: string,
-    @Query('skip') skip?: string,
+    @Query('churchId')       churchId?:       string,
+    @Query('q')              q?:              string,
+    @Query('type')           type?:           string,
+    @Query('take')           take?:           string,
+    @Query('skip')           skip?:           string,
+    @Query('includeExpired') includeExpired?: string,
   ) {
     return this.newsService.findAll({
       user: req.user,
@@ -49,6 +61,9 @@ export class NewsController {
       type,
       take,
       skip,
+      // Converte string "true" para boolean — apenas passa o flag, o service
+      // valida se o usuário tem permissão de ADMIN/OWNER para ver expirados.
+      includeExpired: includeExpired === 'true',
     });
   }
 

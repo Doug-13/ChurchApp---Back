@@ -74,19 +74,21 @@ model Church {
 }
 
 model ChurchMember {
-  id        String             @id @default(cuid())
-  churchId  String
-  userId    String
-  role      ChurchRole         @default(MEMBER)
-  createdAt DateTime           @default(now())
-  status    ChurchMemberStatus @default(ACTIVE)
-  updatedAt DateTime           @updatedAt
-  church    Church             @relation(fields: [churchId], references: [id], onDelete: Cascade)
-  user      User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id               String             @id @default(cuid())
+  churchId         String
+  userId           String
+  role             ChurchRole         @default(MEMBER)
+  status           ChurchMemberStatus @default(ACTIVE)
+  extraPermissions Json?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+  church           Church             @relation(fields: [churchId], references: [id], onDelete: Cascade)
+  user             User               @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([churchId, userId])
   @@index([userId])
   @@index([churchId, status])
+  @@index([churchId, role])
 }
 
 model Member {
