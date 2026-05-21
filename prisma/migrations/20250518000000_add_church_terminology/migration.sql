@@ -1,0 +1,1 @@
+ALTER TABLE "Church" ADD COLUMN IF NOT EXISTS "terminology" JSONB;

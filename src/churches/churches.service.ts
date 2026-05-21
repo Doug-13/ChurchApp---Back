@@ -10,6 +10,22 @@ import { Prisma, ChurchMemberStatus, ChurchRole } from "@prisma/client";
 import { PrismaService } from "../prisma/prisma.service";
 import { CreateChurchDto } from "./dto/create-church.dto";
 import { UpdateChurchProfileDto } from "./dto/update-church-profile.dto";
+import { UpdateTerminologyDto } from "./dto/update-terminology.dto";
+
+// ─── Terminologia padrão — usada como fallback quando a chave não está salva ──
+const TERMINOLOGY_DEFAULTS: Record<string, string> = {
+  cell:        "Células",
+  cellMeeting: "Reunião",
+  cellLeader:  "Líder",
+  ministry:    "Ministério",
+  member:      "Membro",
+  news:        "Avisos",
+  schedule:    "Escala",
+  pastor:      "Pastor",
+};
+
+// Conjunto de chaves aceitas — qualquer outra chave é ignorada silenciosamente
+const TERMINOLOGY_ALLOWED_KEYS = new Set(Object.keys(TERMINOLOGY_DEFAULTS));
 
 @Injectable()
 export class ChurchesService {
@@ -170,6 +186,22 @@ export class ChurchesService {
     console.error("🔥 [ChurchesService] erro inesperado =>", error);
 
     throw new InternalServerErrorException(fallbackMessage);
+  }
+
+  // ─── Helper interno: monta o objeto de terminologia completo ───────────────
+  // Recebe o valor bruto do campo Json? do Prisma e retorna sempre todos os
+  // 8 campos, substituindo os ausentes pelo valor padrão.
+  private buildTerminologyResponse(raw: unknown): Record<string, string> {
+    const saved = (raw && typeof raw === "object" ? raw : {}) as Record<string, string>;
+
+    return Object.fromEntries(
+      Array.from(TERMINOLOGY_ALLOWED_KEYS).map((key) => [
+        key,
+        typeof saved[key] === "string" && saved[key].trim()
+          ? saved[key].trim()
+          : TERMINOLOGY_DEFAULTS[key],
+      ])
+    );
   }
 
   // ===========================================================================
@@ -772,7 +804,9 @@ export class ChurchesService {
           createdAt: true,
           updatedAt: true,
 
-          // ✅ ADICIONADO — conta apenas membros ATIVOS
+          // ✅ Inclui terminology na leitura pública da igreja
+          terminology: true,
+
           _count: {
             select: {
               members: {
@@ -787,11 +821,12 @@ export class ChurchesService {
         throw new NotFoundException("Igreja não encontrada.");
       }
 
-      // Retorna membersCount no nível raiz para facilitar o consumo no frontend
-      const { _count, ...rest } = church as any;
+      const { _count, terminology, ...rest } = church as any;
       return {
         ...rest,
         membersCount: _count?.members ?? 0,
+        // Retorna terminology sempre completo com defaults aplicados
+        terminology: this.buildTerminologyResponse(terminology),
       };
     } catch (error) {
       if (error instanceof NotFoundException) {
@@ -922,12 +957,6 @@ export class ChurchesService {
       console.log("🟩 [ChurchesService.updateChurchProfile] updated =>", {
         id: church.id,
         name: church.name,
-        logoUrl: church.logoUrl,
-        city: church.city,
-        state: church.state,
-        acceptingMembers: church.acceptingMembers,
-        address: church.address,
-        social: church.social,
       });
 
       return church;
@@ -1046,6 +1075,118 @@ export class ChurchesService {
       }
 
       this.handlePrismaError(error, "Erro ao listar usuários da igreja.");
+    }
+  }
+
+  // ===========================================================================
+  // GET TERMINOLOGY
+  // GET /churches/:id/terminology
+  // Acessível por qualquer membro ativo (para que todo o app use os termos).
+  // ===========================================================================
+
+  async getTerminology(churchId: string, requesterId: string) {
+    try {
+      // Qualquer membro ativo pode ler
+      await this.ensureActiveMember(churchId, requesterId);
+
+      const church = await this.prisma.church.findUnique({
+        where: { id: churchId },
+        select: { terminology: true },
+      });
+
+      if (!church) {
+        throw new NotFoundException("Igreja não encontrada.");
+      }
+
+      return this.buildTerminologyResponse(church.terminology);
+    } catch (error) {
+      if (
+        error instanceof ForbiddenException ||
+        error instanceof NotFoundException
+      ) {
+        throw error;
+      }
+
+      this.handlePrismaError(error, "Erro ao buscar terminologia.");
+    }
+  }
+
+  // ===========================================================================
+  // UPDATE TERMINOLOGY
+  // PATCH /churches/:id/terminology
+  // Somente OWNER/ADMIN podem alterar.
+  // Faz merge: só atualiza as chaves enviadas, mantém o restante intacto.
+  // ===========================================================================
+
+  async updateTerminology(
+    churchId: string,
+    requesterId: string,
+    dto: UpdateTerminologyDto,
+  ) {
+    try {
+      // Somente OWNER/ADMIN
+      await this.ensureAdmin(churchId, requesterId);
+
+      console.log("🟦 [ChurchesService.updateTerminology] input =>", {
+        churchId,
+        requesterId,
+        dto,
+      });
+
+      // Busca terminology atual para fazer merge
+      const church = await this.prisma.church.findUnique({
+        where: { id: churchId },
+        select: { terminology: true },
+      });
+
+      if (!church) {
+        throw new NotFoundException("Igreja não encontrada.");
+      }
+
+      const current =
+        church.terminology && typeof church.terminology === "object"
+          ? (church.terminology as Record<string, string>)
+          : {};
+
+      // Sanitiza e filtra apenas as chaves permitidas vindas do DTO
+      const incoming: Record<string, string> = {};
+      for (const key of Array.from(TERMINOLOGY_ALLOWED_KEYS)) {
+        const value = (dto as any)[key];
+        if (value === undefined) continue; // chave não enviada → mantém atual
+
+        const sanitized = String(value ?? "").trim();
+
+        // Valor vazio ou igual ao default → remove do JSON (economiza espaço)
+        if (!sanitized || sanitized === TERMINOLOGY_DEFAULTS[key]) {
+          delete current[key]; // remove para não poluir o JSON salvo
+        } else {
+          incoming[key] = sanitized;
+        }
+      }
+
+      // Merge: atual + novos valores
+      const merged = { ...current, ...incoming };
+
+      const updated = await this.prisma.church.update({
+        where: { id: churchId },
+        data: { terminology: merged },
+        select: { terminology: true },
+      });
+
+      console.log("🟩 [ChurchesService.updateTerminology] saved =>", merged);
+
+      // Retorna sempre o objeto completo com defaults aplicados
+      return this.buildTerminologyResponse(updated.terminology);
+    } catch (error) {
+      if (
+        error instanceof BadRequestException ||
+        error instanceof ForbiddenException ||
+        error instanceof NotFoundException
+      ) {
+        throw error;
+      }
+
+      this.handlePrismaError(error, "Erro ao atualizar terminologia.");
     }
   }
 }

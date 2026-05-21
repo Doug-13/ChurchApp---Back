@@ -58,6 +58,7 @@ model Church {
   serviceTimes     String?
   site             String?
   social           Json?
+  terminology      Json?                          // ← NOVO CAMPO
   cells            Cell[]
   cellMeetings     CellMeeting[]
   members          ChurchMember[]

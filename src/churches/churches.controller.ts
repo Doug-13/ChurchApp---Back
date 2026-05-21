@@ -1,69 +1,92 @@
-import { Body, Controller, Get, Param, Patch, Post, Query, Req, UseGuards } from "@nestjs/common";
+import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  Patch,
+  Post,
+  Query,
+  Req,
+  UseGuards,
+} from "@nestjs/common";
 import { AuthGuard } from "../auth/auth.guard";
 import { ChurchesService } from "./churches.service";
 import { CreateChurchDto } from "./dto/create-church.dto";
 import { UpdateChurchProfileDto } from "./dto/update-church-profile.dto";
+import { UpdateTerminologyDto } from "./dto/update-terminology.dto";
 
 @Controller("churches")
 export class ChurchesController {
   constructor(private readonly churches: ChurchesService) { }
 
-  // Criar igreja (vira OWNER + seta activeChurchId)
+  // ── Criar igreja (vira OWNER + seta activeChurchId) ───────────────────────
   @UseGuards(AuthGuard)
   @Post()
   create(@Body() dto: CreateChurchDto, @Req() req: any) {
     return this.churches.create(dto, req.user.id);
   }
 
-  // Minhas igrejas
+  // ── Minhas igrejas ────────────────────────────────────────────────────────
   @UseGuards(AuthGuard)
   @Get("mine")
   mine(@Req() req: any) {
     return this.churches.myChurches(req.user.id);
   }
 
-  // Lista pública (busca)
+  // ── Lista pública (busca) ─────────────────────────────────────────────────
   @Get("public")
   listPublic(@Query("q") q?: string) {
     return this.churches.listPublic(q);
   }
 
-  // Entrar na igreja (PENDING ou ACTIVE)
+  // ── Entrar na igreja (PENDING ou ACTIVE) ──────────────────────────────────
   @UseGuards(AuthGuard)
   @Post(":id/join")
   join(@Param("id") id: string, @Req() req: any) {
     return this.churches.join(id, req.user.id);
   }
 
-  // Admin: listar pendentes
+  // ── Admin: listar pendentes ───────────────────────────────────────────────
   @UseGuards(AuthGuard)
   @Get(":id/pending")
   pending(@Param("id") id: string, @Req() req: any) {
     return this.churches.listPending(id, req.user.id);
   }
 
-  // Admin: aprovar
+  // ── Admin: aprovar membro ─────────────────────────────────────────────────
   @UseGuards(AuthGuard)
   @Patch(":id/members/:userId/approve")
-  approve(@Param("id") id: string, @Param("userId") targetUserId: string, @Req() req: any) {
+  approve(
+    @Param("id") id: string,
+    @Param("userId") targetUserId: string,
+    @Req() req: any,
+  ) {
     return this.churches.approveMember(id, targetUserId, req.user.id);
   }
 
-  // Admin: rejeitar (remove a solicitação)
+  // ── Admin: rejeitar membro ────────────────────────────────────────────────
   @UseGuards(AuthGuard)
   @Patch(":id/members/:userId/reject")
-  reject(@Param("id") id: string, @Param("userId") targetUserId: string, @Req() req: any) {
+  reject(
+    @Param("id") id: string,
+    @Param("userId") targetUserId: string,
+    @Req() req: any,
+  ) {
     return this.churches.rejectMember(id, targetUserId, req.user.id);
   }
 
-  // Admin: bloquear
+  // ── Admin: bloquear membro ────────────────────────────────────────────────
   @UseGuards(AuthGuard)
   @Patch(":id/members/:userId/block")
-  block(@Param("id") id: string, @Param("userId") targetUserId: string, @Req() req: any) {
+  block(
+    @Param("id") id: string,
+    @Param("userId") targetUserId: string,
+    @Req() req: any,
+  ) {
     return this.churches.blockMember(id, targetUserId, req.user.id);
   }
 
-  // ✅ NOVO: listar usuários (User) ativos da igreja (para preencher dropdowns no app)
+  // ── Listar usuários ativos da igreja (para dropdowns no app) ─────────────
   @UseGuards(AuthGuard)
   @Get(":id/users")
   listUsers(
@@ -82,18 +105,47 @@ export class ChurchesController {
     });
   }
 
-  // Buscar igreja por id
+  // ── Buscar terminologia da igreja ─────────────────────────────────────────
+  // GET /churches/:id/terminology
+  // Qualquer membro ativo pode ler — o app usa isso para exibir os termos
+  // corretos em todas as telas (Células → Grupos, Membros → Congregados, etc.)
+  @UseGuards(AuthGuard)
+  @Get(":id/terminology")
+  getTerminology(@Param("id") id: string, @Req() req: any) {
+    return this.churches.getTerminology(id, req.user.id);
+  }
+
+  // ── Atualizar terminologia da igreja ──────────────────────────────────────
+  // PATCH /churches/:id/terminology
+  // Somente OWNER/ADMIN. Faz merge: chaves não enviadas são mantidas intactas.
+  @UseGuards(AuthGuard)
+  @Patch(":id/terminology")
+  updateTerminology(
+    @Param("id") id: string,
+    @Body() dto: UpdateTerminologyDto,
+    @Req() req: any,
+  ) {
+    return this.churches.updateTerminology(id, req.user.id, dto);
+  }
+
+  // ── Buscar igreja por id ──────────────────────────────────────────────────
+  // ⚠️  Mantida após as rotas de terminology para que o NestJS não confunda
+  //     ":id" com "terminology" (rotas estáticas têm prioridade sobre dinâmicas
+  //     quando declaradas primeiro, mas deixar as estáticas antes é mais seguro)
   @UseGuards(AuthGuard)
   @Get(":id")
-  getById(@Param("id") id: string, @Req() req: any) {
-    // opcional: você pode validar se o user faz parte (depende do seu app)
+  getById(@Param("id") id: string) {
     return this.churches.getChurchById(id);
   }
 
-  // Atualizar perfil da igreja (OWNER/ADMIN)
+  // ── Atualizar perfil da igreja (OWNER/ADMIN) ──────────────────────────────
   @UseGuards(AuthGuard)
   @Patch(":id/profile")
-  updateProfile(@Param("id") id: string, @Body() dto: UpdateChurchProfileDto, @Req() req: any) {
+  updateProfile(
+    @Param("id") id: string,
+    @Body() dto: UpdateChurchProfileDto,
+    @Req() req: any,
+  ) {
     return this.churches.updateChurchProfile(req.user.id, id, dto);
   }
 }
