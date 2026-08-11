@@ -14,11 +14,13 @@ import { SchedulesModule } from './schedules/schedules.module';
 import { NotificationsService } from './notifications/notifications.service';
 import { NotificationsController } from './notifications/notifications.controller';
 import { NotificationsModule } from './notifications/notifications.module';
+import { RepertoiresModule } from './repertoires/repertoires.module';
+
 
 
 
 @Module({
-  imports: [UsersModule, ChurchesModule, MinistriesModule, EventsModule, CellsModule, NewsModule, PrismaModule, SchedulesModule, NotificationsModule],
+  imports: [UsersModule, ChurchesModule, MinistriesModule, EventsModule, CellsModule, NewsModule, PrismaModule, SchedulesModule, NotificationsModule, RepertoiresModule],
   controllers: [AppController, SchedulesController, NotificationsController],
   providers: [AppService, SchedulesService, NotificationsService],
 })
