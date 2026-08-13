@@ -1,28 +1,58 @@
 import { Module } from '@nestjs/common';
+
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
+
 import { UsersModule } from './users/users.module';
 import { ChurchesModule } from './churches/churches.module';
-import { MinistriesModule } from "./ministries/ministries.module";
+import { MinistriesModule } from './ministries/ministries.module';
 import { EventsModule } from './events/events.module';
 import { CellsModule } from './cells/cells.module';
 import { NewsModule } from './news/news.module';
+
 import { PrismaModule } from './prisma/prisma.module';
+
 import { SchedulesService } from './schedules/schedules.service';
 import { SchedulesController } from './schedules/schedules.controller';
 import { SchedulesModule } from './schedules/schedules.module';
+
 import { NotificationsService } from './notifications/notifications.service';
 import { NotificationsController } from './notifications/notifications.controller';
 import { NotificationsModule } from './notifications/notifications.module';
+
 import { RepertoiresModule } from './repertoires/repertoires.module';
 import { SongsModule } from './songs/songs.module';
 
-
-
+import { FilesModule } from './files/files.module';
 
 @Module({
-  imports: [UsersModule, ChurchesModule, MinistriesModule, EventsModule, CellsModule, NewsModule, PrismaModule, SchedulesModule, NotificationsModule, RepertoiresModule, SongsModule],
-  controllers: [AppController, SchedulesController, NotificationsController],
-  providers: [AppService, SchedulesService, NotificationsService],
+  imports: [
+    UsersModule,
+    ChurchesModule,
+    MinistriesModule,
+    EventsModule,
+    CellsModule,
+    NewsModule,
+    PrismaModule,
+    SchedulesModule,
+    NotificationsModule,
+    RepertoiresModule,
+    SongsModule,
+
+    // Cloudflare R2
+    FilesModule,
+  ],
+
+  controllers: [
+    AppController,
+    SchedulesController,
+    NotificationsController,
+  ],
+
+  providers: [
+    AppService,
+    SchedulesService,
+    NotificationsService,
+  ],
 })
 export class AppModule {}
