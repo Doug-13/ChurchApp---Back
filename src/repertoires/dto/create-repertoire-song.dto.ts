@@ -14,6 +14,9 @@ import { CreateRepertoireLinkDto } from "./create-repertoire-link.dto";
 
 export class CreateRepertoireSongDto {
   @IsOptional()
+  @IsString()
+  songId?: string;
+  @IsOptional()
   @IsInt()
   @Min(1)
   order?: number;

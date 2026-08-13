@@ -49,14 +49,12 @@ export class RepertoiresService {
 
   private async assertManager(churchId: string, userId: string) {
     const churchMember = await this.assertActiveMember(churchId, userId);
-
-    const allowed = new Set<ChurchRole>([
-      ChurchRole.OWNER,
-      ChurchRole.ADMIN,
-      ChurchRole.LEADER,
-    ]);
-
-    if (!allowed.has(churchMember.role)) {
+    const details = await this.prisma.churchMember.findUnique({
+      where: { churchId_userId: { churchId, userId } },
+      select: { extraPermissions: true },
+    });
+    const permissions = (details?.extraPermissions || {}) as Record<string, boolean>;
+    if (churchMember.role !== ChurchRole.OWNER && permissions.canManageRepertoires !== true) {
       throw new ForbiddenException("Sem permissão para gerenciar repertórios.");
     }
 
@@ -177,6 +175,12 @@ export class RepertoiresService {
     if (!member) {
       throw new BadRequestException("Responsável da música não pertence à igreja.");
     }
+  }
+
+  private async assertSongBelongsToChurch(churchId: string, songId?: string | null) {
+    if (!songId) return;
+    const song = await this.prisma.song.findFirst({ where: { id: songId, churchId, active: true }, select: { id: true } });
+    if (!song) throw new BadRequestException("Música não encontrada no catálogo desta igreja.");
   }
 
   private async assertMinistriesBelongToChurch(
@@ -310,6 +314,7 @@ export class RepertoiresService {
           order: "asc" as const,
         },
         include: {
+          song: true,
           leadMember: true,
           links: true,
         },
@@ -346,7 +351,7 @@ export class RepertoiresService {
     userId: string,
     repertoireId: string,
   ) {
-    const churchMember = await this.assertActiveMember(churchId, userId);
+    await this.assertManager(churchId, userId);
 
     const repertoire = await this.prisma.repertoire.findFirst({
       where: {
@@ -364,40 +369,7 @@ export class RepertoiresService {
       throw new NotFoundException("Repertório não encontrado.");
     }
 
-    if (
-      churchMember.role === ChurchRole.OWNER ||
-      churchMember.role === ChurchRole.ADMIN
-    ) {
-      return repertoire;
-    }
-
-    if (repertoire.createdById === userId) {
-      return repertoire;
-    }
-
-    if (repertoire.ministryId) {
-      const ministryMember = await this.prisma.ministryMember.findFirst({
-        where: {
-          ministryId: repertoire.ministryId,
-          userId,
-        },
-        select: {
-          roleName: true,
-        },
-      });
-
-      const roleName = String(ministryMember?.roleName || "").toLowerCase();
-
-      if (
-        roleName.includes("líder") ||
-        roleName.includes("lider") ||
-        roleName.includes("coordenador")
-      ) {
-        return repertoire;
-      }
-    }
-
-    throw new ForbiddenException("Sem permissão para editar este repertório.");
+    return repertoire;
   }
 
   async list(
@@ -529,6 +501,7 @@ export class RepertoiresService {
 
     for (const song of dto.songs || []) {
       await this.assertMemberBelongsToChurch(churchId, song.leadMemberId);
+      await this.assertSongBelongsToChurch(churchId, song.songId);
     }
 
     const created = await this.prisma.repertoire.create({
@@ -543,6 +516,7 @@ export class RepertoiresService {
         scheduleId: dto.scheduleId || null,
         createdById: userId,
         allowAssignedMembers: dto.allowAssignedMembers ?? true,
+        showInEventDetails: dto.showInEventDetails ?? false,
 
         visibleToMinistries:
           ministryVisibilityIds.length > 0
@@ -558,6 +532,7 @@ export class RepertoiresService {
             ? {
                 create: dto.songs.map((song, index) => ({
                   order: song.order ?? index + 1,
+                  songId: song.songId || null,
                   title: String(song.title || "").trim(),
                   artist: song.artist?.trim?.() || null,
                   tone: song.tone?.trim?.() || null,
@@ -686,6 +661,9 @@ export class RepertoiresService {
                 allowAssignedMembers: dto.allowAssignedMembers,
               }
             : {}),
+          ...(dto.showInEventDetails !== undefined
+            ? { showInEventDetails: dto.showInEventDetails }
+            : {}),
         },
       });
 
@@ -752,6 +730,7 @@ export class RepertoiresService {
   ) {
     await this.assertCanEditRepertoire(churchId, userId, repertoireId);
     await this.assertMemberBelongsToChurch(churchId, dto.leadMemberId);
+    await this.assertSongBelongsToChurch(churchId, dto.songId);
 
     const title = String(dto.title || "").trim();
 
@@ -776,6 +755,7 @@ export class RepertoiresService {
     const song = await this.prisma.repertoireSong.create({
       data: {
         repertoireId,
+        songId: dto.songId || null,
         order,
         title,
         artist: dto.artist?.trim?.() || null,
@@ -811,6 +791,7 @@ export class RepertoiresService {
   ) {
     await this.assertCanEditRepertoire(churchId, userId, repertoireId);
     await this.assertMemberBelongsToChurch(churchId, dto.leadMemberId);
+    await this.assertSongBelongsToChurch(churchId, dto.songId);
 
     const song = await this.prisma.repertoireSong.findFirst({
       where: {
@@ -831,6 +812,7 @@ export class RepertoiresService {
         id: songId,
       },
       data: {
+        ...(dto.songId !== undefined ? { songId: dto.songId || null } : {}),
         ...(dto.order !== undefined
           ? {
               order: dto.order,

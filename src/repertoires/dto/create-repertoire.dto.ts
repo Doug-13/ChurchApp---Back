@@ -48,6 +48,10 @@ export class CreateRepertoireDto {
   allowAssignedMembers?: boolean;
 
   @IsOptional()
+  @IsBoolean()
+  showInEventDetails?: boolean;
+
+  @IsOptional()
   @IsArray()
   @IsString({ each: true })
   ministryVisibilityIds?: string[];

@@ -33,6 +33,7 @@ model User {
   notifications       Notification[]   @relation("UserNotifications")
   schedulesCreated    Schedule[]       @relation("ScheduleCreatedBy")
   repertoiresCreated  Repertoire[]     @relation("RepertoireCreatedBy")
+  songsCreated        Song[]           @relation("SongCreatedBy")
 
   activeChurch Church? @relation("ActiveChurch", fields: [activeChurchId], references: [id])
 
@@ -73,6 +74,7 @@ model Church {
   notifications Notification[] @relation("ChurchNotifications")
   schedules     Schedule[]
   repertoires   Repertoire[]
+  songs         Song[]
 
   activeUsers User[] @relation("ActiveChurch")
 
@@ -415,6 +417,7 @@ model Repertoire {
   createdById String?
 
   allowAssignedMembers Boolean @default(true)
+  showInEventDetails   Boolean @default(false)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -446,17 +449,44 @@ model RepertoireSong {
   tone         String?              @db.VarChar(20)
   notes        String?
   leadMemberId String?
+  songId       String?
   status       RepertoireSongStatus @default(CONFIRMED)
   createdAt    DateTime             @default(now())
   updatedAt    DateTime             @updatedAt
 
   repertoire Repertoire           @relation(fields: [repertoireId], references: [id], onDelete: Cascade)
   leadMember Member?              @relation("RepertoireSongLead", fields: [leadMemberId], references: [id], onDelete: SetNull)
+  song       Song?                @relation(fields: [songId], references: [id], onDelete: SetNull)
   links      RepertoireSongLink[]
 
   @@unique([repertoireId, order])
   @@index([repertoireId])
   @@index([leadMemberId])
+  @@index([songId])
+}
+
+model Song {
+  id          String   @id @default(cuid())
+  churchId    String
+  title       String   @db.VarChar(160)
+  artist      String?  @db.VarChar(120)
+  defaultTone String?  @db.VarChar(20)
+  lyrics      String?
+  chordChart  String?
+  notes       String?
+  links       Json?
+  active      Boolean  @default(true)
+  createdById String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  church          Church           @relation(fields: [churchId], references: [id], onDelete: Cascade)
+  createdBy       User?            @relation("SongCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  repertoireSongs RepertoireSong[]
+
+  @@index([churchId, active])
+  @@index([churchId, title])
+  @@index([createdById])
 }
 
 model RepertoireSongLink {

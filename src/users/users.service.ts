@@ -29,6 +29,7 @@ const ALLOWED_PERM_KEYS = new Set([
   "canViewMinistries",    "canManageMinistries",    "canCreateMinistry",   "canDeleteMinistry",
   "canAccessSchedules",   "canManageSchedules",
   "canAccessAdmin",       "canViewReports",         "canManageChurchProfile",
+  "canAccessRepertoires", "canManageRepertoires",  "canManageSongCatalog",
 ]);
 
 // ─── Service ──────────────────────────────────────────────────────────────────
