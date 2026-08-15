@@ -9,29 +9,29 @@ import {
   IsString,
   MaxLength,
   MinLength,
-} from 'class-validator';
+} from "class-validator";
 
 export enum NewsType {
-  GENERAL = 'GENERAL',
-  URGENT = 'URGENT',
-  IMPORTANT = 'IMPORTANT',
-  WARNING = 'WARNING',
-  INFO = 'INFO',
+  GENERAL = "GENERAL",
+  URGENT = "URGENT",
+  IMPORTANT = "IMPORTANT",
+  WARNING = "WARNING",
+  INFO = "INFO",
 
-  EVENT = 'EVENT',
-  SOCIAL_ACTION = 'SOCIAL_ACTION',
-  MEETING = 'MEETING',
-  LEADERSHIP = 'LEADERSHIP',
-  PRAYER = 'PRAYER',
-  WORSHIP = 'WORSHIP',
-  SCALE = 'SCALE',
-  TRAINING = 'TRAINING',
-  CHILDREN = 'CHILDREN',
-  YOUTH = 'YOUTH',
-  WOMEN = 'WOMEN',
-  MEN = 'MEN',
-  FINANCE = 'FINANCE',
-  VOLUNTEERS = 'VOLUNTEERS',
+  EVENT = "EVENT",
+  SOCIAL_ACTION = "SOCIAL_ACTION",
+  MEETING = "MEETING",
+  LEADERSHIP = "LEADERSHIP",
+  PRAYER = "PRAYER",
+  WORSHIP = "WORSHIP",
+  SCALE = "SCALE",
+  TRAINING = "TRAINING",
+  CHILDREN = "CHILDREN",
+  YOUTH = "YOUTH",
+  WOMEN = "WOMEN",
+  MEN = "MEN",
+  FINANCE = "FINANCE",
+  VOLUNTEERS = "VOLUNTEERS",
 }
 
 export class CreateNewsDto {
@@ -72,4 +72,8 @@ export class CreateNewsDto {
   @IsOptional()
   @IsDateString()
   expiresAt?: string | null;
+
+  @IsOptional()
+  @IsString()
+  repertoireId?: string | null;
 }

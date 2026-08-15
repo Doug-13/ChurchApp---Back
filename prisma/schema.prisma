@@ -220,13 +220,16 @@ model NewsPost {
   targetDepartmentId   String?
   targetDepartmentName String?
   expiresAt            DateTime?
+  repertoireId         String?
 
-  church    Church @relation(fields: [churchId], references: [id], onDelete: Cascade)
-  createdBy User?  @relation("NewsCreatedBy", fields: [createdById], references: [id])
+  church     Church      @relation(fields: [churchId], references: [id], onDelete: Cascade)
+  createdBy  User?       @relation("NewsCreatedBy", fields: [createdById], references: [id])
+  repertoire Repertoire? @relation(fields: [repertoireId], references: [id], onDelete: SetNull)
 
   @@index([churchId])
   @@index([churchId, active])
   @@index([churchId, targetDepartmentId])
+  @@index([repertoireId])
   @@index([expiresAt])
   @@index([churchId], map: "idx_news_churchId")
 }
@@ -430,6 +433,7 @@ model Repertoire {
 
   songs               RepertoireSong[]
   visibleToMinistries RepertoireMinistryVisibility[]
+  newsPosts           NewsPost[]
 
   @@index([churchId])
   @@index([churchId, visibility])

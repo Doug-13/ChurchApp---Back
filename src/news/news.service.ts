@@ -9,27 +9,42 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
-} from '@nestjs/common';
-import { Prisma } from '@prisma/client';
-import { PrismaService } from '../prisma/prisma.service';
-import { NotificationsService } from '../notifications/notifications.service';
-import { CreateNewsDto } from './dto/create-news.dto';
-import { UpdateNewsDto } from './dto/update-news.dto';
+} from "@nestjs/common";
+import { Prisma } from "@prisma/client";
+import { PrismaService } from "../prisma/prisma.service";
+import { NotificationsService } from "../notifications/notifications.service";  
+import { CreateNewsDto } from "./dto/create-news.dto";
+import { UpdateNewsDto } from "./dto/update-news.dto";
 
 const ALLOWED_TYPES = [
-  'GENERAL', 'URGENT', 'IMPORTANT', 'WARNING', 'INFO', 'EVENT',
-  'SOCIAL_ACTION', 'MEETING', 'LEADERSHIP', 'PRAYER', 'WORSHIP',
-  'SCALE', 'TRAINING', 'CHILDREN', 'YOUTH', 'WOMEN', 'MEN',
-  'FINANCE', 'VOLUNTEERS',
+  "GENERAL",
+  "URGENT",
+  "IMPORTANT",
+  "WARNING",
+  "INFO",
+  "EVENT",
+  "SOCIAL_ACTION",
+  "MEETING",
+  "LEADERSHIP",
+  "PRAYER",
+  "WORSHIP",
+  "SCALE",
+  "TRAINING",
+  "CHILDREN",
+  "YOUTH",
+  "WOMEN",
+  "MEN",
+  "FINANCE",
+  "VOLUNTEERS",
 ];
 
 const LEGACY_TYPE_MAP: Record<string, string> = {
-  Aviso: 'GENERAL',
-  Evento: 'EVENT',
-  'Ação social': 'SOCIAL_ACTION',
+  Aviso: "GENERAL",
+  Evento: "EVENT",
+  "Ação social": "SOCIAL_ACTION",
 };
 
-const DEV = process.env.NODE_ENV !== 'production';
+const DEV = process.env.NODE_ENV !== "production";
 
 type RequestUser = {
   id?: string;
@@ -45,13 +60,13 @@ type RequestUser = {
 export class NewsService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly notifications: NotificationsService,  // ← NOVO
+    private readonly notifications: NotificationsService, // ← NOVO
   ) {}
 
   // ── Helpers privados (sem alteração) ──────────────────────────────────────
 
   private normalizeString(value: unknown): string {
-    if (typeof value !== 'string') return '';
+    if (typeof value !== "string") return "";
     return value.trim();
   }
 
@@ -63,18 +78,18 @@ export class NewsService {
 
   private normalizeType(value: unknown): string {
     const cleanValue = this.normalizeString(value);
-    if (!cleanValue) return 'GENERAL';
+    if (!cleanValue) return "GENERAL";
     if (LEGACY_TYPE_MAP[cleanValue]) return LEGACY_TYPE_MAP[cleanValue];
     const upperValue = cleanValue.toUpperCase();
     if (ALLOWED_TYPES.includes(upperValue)) return upperValue;
-    return 'GENERAL';
+    return "GENERAL";
   }
 
   private normalizeDate(value: unknown): Date | null {
-    if (value === null || value === undefined || value === '') return null;
+    if (value === null || value === undefined || value === "") return null;
     const date = new Date(String(value));
     if (Number.isNaN(date.getTime())) {
-      throw new BadRequestException('Data de expiração inválida.');
+      throw new BadRequestException("Data de expiração inválida.");
     }
     return date;
   }
@@ -118,7 +133,7 @@ export class NewsService {
       bodyChurchId?: string;
       queryChurchId?: string;
     },
-    currentUser: Awaited<ReturnType<NewsService['resolveCurrentUser']>>,
+    currentUser: Awaited<ReturnType<NewsService["resolveCurrentUser"]>>,
     user?: RequestUser,
   ): Promise<string | null> {
     if (params.churchId) return params.churchId;
@@ -129,7 +144,7 @@ export class NewsService {
     if (currentUser?.activeChurchId) return currentUser.activeChurchId;
 
     const activeMembership = currentUser?.memberships?.find(
-      (m) => m.status === 'ACTIVE',
+      (m) => m.status === "ACTIVE",
     );
     if (activeMembership?.churchId) return activeMembership.churchId;
 
@@ -137,17 +152,17 @@ export class NewsService {
   }
 
   private canManageNews(
-    currentUser: Awaited<ReturnType<NewsService['resolveCurrentUser']>>,
+    currentUser: Awaited<ReturnType<NewsService["resolveCurrentUser"]>>,
     churchId: string,
   ): boolean {
     if (!currentUser || !churchId) return false;
 
     const membership = currentUser.memberships?.find(
-      (item) => item.churchId === churchId && item.status === 'ACTIVE',
+      (item) => item.churchId === churchId && item.status === "ACTIVE",
     );
 
     if (!membership) return false;
-    return ['OWNER', 'ADMIN', 'LEADER'].includes(membership.role);
+    return ["OWNER", "ADMIN", "LEADER"].includes(membership.role);
   }
 
   private async getUserMinistryIds(
@@ -165,6 +180,66 @@ export class NewsService {
     }
   }
 
+  private async validateRepertoire(
+    churchId: string,
+    repertoireId: string | null,
+  ): Promise<string | null> {
+    if (!repertoireId) return null;
+
+    const repertoire = await this.prisma.repertoire.findFirst({
+      where: { id: repertoireId, churchId },
+      select: { id: true },
+    });
+
+    if (!repertoire) {
+      throw new BadRequestException(
+        "O repertório selecionado não pertence a esta igreja.",
+      );
+    }
+
+    return repertoire.id;
+  }
+
+  private mapRepertoire(repertoire: any) {
+    if (!repertoire) return null;
+
+    return {
+      id: repertoire.id,
+      churchId: repertoire.churchId,
+      title: repertoire.title,
+      description: repertoire.description ?? null,
+      status: repertoire.status,
+      visibility: repertoire.visibility,
+      ministryId: repertoire.ministryId ?? null,
+      eventId: repertoire.eventId ?? null,
+      scheduleId: repertoire.scheduleId ?? null,
+      createdById: repertoire.createdById ?? null,
+      songsCount:
+        repertoire._count?.songs ??
+        (Array.isArray(repertoire.songs) ? repertoire.songs.length : 0),
+      songs: Array.isArray(repertoire.songs)
+        ? repertoire.songs.map((song: any) => ({
+            id: song.id,
+            order: song.order,
+            title: song.title,
+            artist: song.artist ?? null,
+            tone: song.tone ?? null,
+            notes: song.notes ?? null,
+            status: song.status,
+            leadMemberId: song.leadMemberId ?? null,
+            leadMemberName: song.leadMember?.fullName ?? null,
+            links: Array.isArray(song.links)
+              ? song.links.map((link: any) => ({
+                  id: link.id,
+                  label: link.label ?? null,
+                  url: link.url,
+                }))
+              : [],
+          }))
+        : undefined,
+    };
+  }
+
   private mapNewsPost(post: any) {
     if (!post) return null;
 
@@ -174,7 +249,7 @@ export class NewsService {
       title: post.title,
       content: post.content,
       coverUrl: post.coverUrl,
-      type: post.type || 'GENERAL',
+      type: post.type || "GENERAL",
       active: post.active ?? true,
       targetDepartmentId: post.targetDepartmentId ?? null,
       targetDepartmentName: post.targetDepartmentName ?? null,
@@ -185,6 +260,8 @@ export class NewsService {
       createdById: post.createdById,
       createdByName: post.createdBy?.name || null,
       createdByEmail: post.createdBy?.email || null,
+      repertoireId: post.repertoireId ?? null,
+      repertoire: this.mapRepertoire(post.repertoire),
     };
   }
 
@@ -197,15 +274,20 @@ export class NewsService {
   // Chamado de forma assíncrona (fire-and-forget) para não bloquear a resposta.
 
   private notifyNewsCreated(
-    post: { id: string; title: string; type: string; targetDepartmentId: string | null },
+    post: {
+      id: string;
+      title: string;
+      type: string;
+      targetDepartmentId: string | null;
+    },
     churchId: string,
     creatorUserId: string | null,
   ): void {
     const payload = {
-      type: 'NEWS' as const,
+      type: "NEWS" as const,
       title: `Novo aviso: ${post.title}`,
       body: undefined as string | undefined,
-      refType: 'news',
+      refType: "news",
       refId: post.id,
     };
 
@@ -228,7 +310,10 @@ export class NewsService {
           );
         })
         .catch((err) =>
-          console.error('[NewsService] notifyNewsCreated (ministry) =>', err?.message),
+          console.error(
+            "[NewsService] notifyNewsCreated (ministry) =>",
+            err?.message,
+          ),
         );
     } else {
       // Broadcast para toda a igreja
@@ -239,7 +324,10 @@ export class NewsService {
           creatorUserId ? [creatorUserId] : [],
         )
         .catch((err) =>
-          console.error('[NewsService] notifyNewsCreated (broadcast) =>', err?.message),
+          console.error(
+            "[NewsService] notifyNewsCreated (broadcast) =>",
+            err?.message,
+          ),
         );
     }
   }
@@ -264,7 +352,9 @@ export class NewsService {
     );
 
     if (!churchId) {
-      throw new BadRequestException('Não foi possível identificar a igreja ativa.');
+      throw new BadRequestException(
+        "Não foi possível identificar a igreja ativa.",
+      );
     }
 
     const q = this.normalizeString(params.q);
@@ -276,8 +366,8 @@ export class NewsService {
       currentUser?.memberships?.some(
         (m) =>
           m.churchId === churchId &&
-          m.status === 'ACTIVE' &&
-          ['OWNER', 'ADMIN'].includes(m.role),
+          m.status === "ACTIVE" &&
+          ["OWNER", "ADMIN"].includes(m.role),
       ) ?? false;
 
     const userMinistryIds =
@@ -300,10 +390,7 @@ export class NewsService {
       params.includeExpired
         ? undefined
         : {
-            OR: [
-              { expiresAt: null },
-              { expiresAt: { gt: now } },
-            ],
+            OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
           };
 
     const where: Prisma.NewsPostWhereInput = {
@@ -318,16 +405,16 @@ export class NewsService {
       where.AND = [visibilityFilter, expirationFilter];
     }
 
-    if (type && type !== 'Todos') {
+    if (type && type !== "Todos") {
       where.type = this.normalizeType(type);
     }
 
     if (q) {
       const textFilter: Prisma.NewsPostWhereInput = {
         OR: [
-          { title:                { contains: q, mode: 'insensitive' } },
-          { content:              { contains: q, mode: 'insensitive' } },
-          { targetDepartmentName: { contains: q, mode: 'insensitive' } },
+          { title: { contains: q, mode: "insensitive" } },
+          { content: { contains: q, mode: "insensitive" } },
+          { targetDepartmentName: { contains: q, mode: "insensitive" } },
         ],
       };
 
@@ -339,8 +426,13 @@ export class NewsService {
     const [items, total] = await Promise.all([
       this.prisma.newsPost.findMany({
         where,
-        include: { createdBy: { select: { id: true, name: true, email: true } } },
-        orderBy: [{ publishedAt: 'desc' }, { createdAt: 'desc' }],
+        include: {
+          createdBy: { select: { id: true, name: true, email: true } },
+          repertoire: {
+            include: { _count: { select: { songs: true } } },
+          },
+        },
+        orderBy: [{ publishedAt: "desc" }, { createdAt: "desc" }],
         take: takeNumber,
         skip: skipNumber,
       }),
@@ -366,31 +458,51 @@ export class NewsService {
     );
 
     if (!churchId) {
-      throw new BadRequestException('Não foi possível identificar a igreja ativa.');
+      throw new BadRequestException(
+        "Não foi possível identificar a igreja ativa.",
+      );
     }
 
     const post = await this.prisma.newsPost.findFirst({
       where: { id: params.id, churchId },
-      include: { createdBy: { select: { id: true, name: true, email: true } } },
+      include: {
+        createdBy: { select: { id: true, name: true, email: true } },
+        repertoire: {
+          include: {
+            songs: {
+              orderBy: { order: "asc" },
+              include: {
+                leadMember: { select: { id: true, fullName: true } },
+                links: { orderBy: { createdAt: "asc" } },
+              },
+            },
+            _count: { select: { songs: true } },
+          },
+        },
+      },
     });
 
-    if (!post) throw new NotFoundException('Novidade não encontrada.');
+    if (!post) throw new NotFoundException("Novidade não encontrada.");
 
     if (post.targetDepartmentId) {
       const isAdmin =
         currentUser?.memberships?.some(
           (m) =>
             m.churchId === churchId &&
-            m.status === 'ACTIVE' &&
-            ['OWNER', 'ADMIN'].includes(m.role),
+            m.status === "ACTIVE" &&
+            ["OWNER", "ADMIN"].includes(m.role),
         ) ?? false;
 
       const isCreator = post.createdById === currentUser?.id;
 
       if (!isAdmin && !isCreator && currentUser) {
-        const ministryIds = await this.getUserMinistryIds(currentUser.id, churchId);
+        const ministryIds = await this.getUserMinistryIds(
+          currentUser.id,
+          churchId,
+        );
         const hasAccess = ministryIds.includes(post.targetDepartmentId);
-        if (!hasAccess) throw new ForbiddenException('Você não tem acesso a este aviso.');
+        if (!hasAccess)
+          throw new ForbiddenException("Você não tem acesso a este aviso.");
       }
     }
 
@@ -409,29 +521,41 @@ export class NewsService {
     );
 
     if (!churchId) {
-      throw new BadRequestException('Não foi possível identificar a igreja ativa.');
+      throw new BadRequestException(
+        "Não foi possível identificar a igreja ativa.",
+      );
     }
 
     if (!this.canManageNews(currentUser, churchId)) {
       throw new ForbiddenException(
-        'Você não tem permissão para criar novidades nesta igreja.',
+        "Você não tem permissão para criar novidades nesta igreja.",
       );
     }
 
-    const title              = this.normalizeString(params.dto.title);
-    const content            = this.normalizeString(params.dto.content);
-    const coverUrl           = this.normalizeNullableString(params.dto.coverUrl);
-    const type               = this.normalizeType(params.dto.type);
-    const active             = params.dto.active ?? true;
-    const targetDepartmentId = this.normalizeNullableString(params.dto.targetDepartmentId);
-    const targetDepartmentName = this.normalizeNullableString(params.dto.targetDepartmentName);
-    const expiresAt          = this.normalizeDate(params.dto.expiresAt);
+    const title = this.normalizeString(params.dto.title);
+    const content = this.normalizeString(params.dto.content);
+    const coverUrl = this.normalizeNullableString(params.dto.coverUrl);
+    const type = this.normalizeType(params.dto.type);
+    const active = params.dto.active ?? true;
+    const targetDepartmentId = this.normalizeNullableString(
+      params.dto.targetDepartmentId,
+    );
+    const targetDepartmentName = this.normalizeNullableString(
+      params.dto.targetDepartmentName,
+    );
+    const expiresAt = this.normalizeDate(params.dto.expiresAt);
+    const repertoireId = await this.validateRepertoire(
+      churchId,
+      this.normalizeNullableString(params.dto.repertoireId),
+    );
 
     if (!title || title.length < 3) {
-      throw new BadRequestException('Informe um título com pelo menos 3 caracteres.');
+      throw new BadRequestException(
+        "Informe um título com pelo menos 3 caracteres.",
+      );
     }
     if (!content || content.length < 3) {
-      throw new BadRequestException('Informe o conteúdo da novidade.');
+      throw new BadRequestException("Informe o conteúdo da novidade.");
     }
 
     const now = new Date();
@@ -447,10 +571,16 @@ export class NewsService {
         targetDepartmentId,
         targetDepartmentName,
         expiresAt,
+        repertoireId,
         publishedAt: now,
         createdById: currentUser?.id || null,
       },
-      include: { createdBy: { select: { id: true, name: true, email: true } } },
+      include: {
+        createdBy: { select: { id: true, name: true, email: true } },
+        repertoire: {
+          include: { _count: { select: { songs: true } } },
+        },
+      },
     });
 
     // ── Dispara notificações (fire-and-forget, não bloqueia a resposta) ──
@@ -469,7 +599,7 @@ export class NewsService {
 
     return {
       success: true,
-      message: 'Novidade criada com sucesso.',
+      message: "Novidade criada com sucesso.",
       data: this.mapNewsPost(created),
     };
   }
@@ -491,12 +621,14 @@ export class NewsService {
     );
 
     if (!churchId) {
-      throw new BadRequestException('Não foi possível identificar a igreja ativa.');
+      throw new BadRequestException(
+        "Não foi possível identificar a igreja ativa.",
+      );
     }
 
     if (!this.canManageNews(currentUser, churchId)) {
       throw new ForbiddenException(
-        'Você não tem permissão para editar novidades nesta igreja.',
+        "Você não tem permissão para editar novidades nesta igreja.",
       );
     }
 
@@ -504,60 +636,88 @@ export class NewsService {
       where: { id: params.id, churchId },
     });
 
-    if (!existingPost) throw new NotFoundException('Novidade não encontrada.');
+    if (!existingPost) throw new NotFoundException("Novidade não encontrada.");
 
-    const title = params.dto.title !== undefined
-      ? this.normalizeString(params.dto.title)
-      : existingPost.title;
+    const title =
+      params.dto.title !== undefined
+        ? this.normalizeString(params.dto.title)
+        : existingPost.title;
 
-    const content = params.dto.content !== undefined
-      ? this.normalizeString(params.dto.content)
-      : existingPost.content;
+    const content =
+      params.dto.content !== undefined
+        ? this.normalizeString(params.dto.content)
+        : existingPost.content;
 
-    const coverUrl = params.dto.coverUrl !== undefined
-      ? this.normalizeNullableString(params.dto.coverUrl)
-      : existingPost.coverUrl;
+    const coverUrl =
+      params.dto.coverUrl !== undefined
+        ? this.normalizeNullableString(params.dto.coverUrl)
+        : existingPost.coverUrl;
 
-    const type = params.dto.type !== undefined
-      ? this.normalizeType(params.dto.type)
-      : existingPost.type;
+    const type =
+      params.dto.type !== undefined
+        ? this.normalizeType(params.dto.type)
+        : existingPost.type;
 
-    const active = params.dto.active !== undefined
-      ? params.dto.active
-      : existingPost.active;
+    const active =
+      params.dto.active !== undefined ? params.dto.active : existingPost.active;
 
-    const targetDepartmentId = params.dto.targetDepartmentId !== undefined
-      ? this.normalizeNullableString(params.dto.targetDepartmentId)
-      : existingPost.targetDepartmentId;
+    const targetDepartmentId =
+      params.dto.targetDepartmentId !== undefined
+        ? this.normalizeNullableString(params.dto.targetDepartmentId)
+        : existingPost.targetDepartmentId;
 
-    const targetDepartmentName = params.dto.targetDepartmentName !== undefined
-      ? this.normalizeNullableString(params.dto.targetDepartmentName)
-      : existingPost.targetDepartmentName;
+    const targetDepartmentName =
+      params.dto.targetDepartmentName !== undefined
+        ? this.normalizeNullableString(params.dto.targetDepartmentName)
+        : existingPost.targetDepartmentName;
 
-    const expiresAt = params.dto.expiresAt !== undefined
-      ? this.normalizeDate(params.dto.expiresAt)
-      : existingPost.expiresAt;
+    const expiresAt =
+      params.dto.expiresAt !== undefined
+        ? this.normalizeDate(params.dto.expiresAt)
+        : existingPost.expiresAt;
+
+    const repertoireId =
+      params.dto.repertoireId !== undefined
+        ? await this.validateRepertoire(
+            churchId,
+            this.normalizeNullableString(params.dto.repertoireId),
+          )
+        : existingPost.repertoireId;
 
     if (!title || title.length < 3) {
-      throw new BadRequestException('Informe um título com pelo menos 3 caracteres.');
+      throw new BadRequestException(
+        "Informe um título com pelo menos 3 caracteres.",
+      );
     }
     if (!content || content.length < 3) {
-      throw new BadRequestException('Informe o conteúdo da novidade.');
+      throw new BadRequestException("Informe o conteúdo da novidade.");
     }
 
     const updated = await this.prisma.newsPost.update({
       where: { id: existingPost.id },
       data: {
-        title, content, coverUrl, type, active,
-        targetDepartmentId, targetDepartmentName, expiresAt,
+        title,
+        content,
+        coverUrl,
+        type,
+        active,
+        targetDepartmentId,
+        targetDepartmentName,
+        expiresAt,
+        repertoireId,
         updatedAt: new Date(),
       },
-      include: { createdBy: { select: { id: true, name: true, email: true } } },
+      include: {
+        createdBy: { select: { id: true, name: true, email: true } },
+        repertoire: {
+          include: { _count: { select: { songs: true } } },
+        },
+      },
     });
 
     return {
       success: true,
-      message: 'Novidade atualizada com sucesso.',
+      message: "Novidade atualizada com sucesso.",
       data: this.mapNewsPost(updated),
     };
   }
@@ -574,12 +734,14 @@ export class NewsService {
     );
 
     if (!churchId) {
-      throw new BadRequestException('Não foi possível identificar a igreja ativa.');
+      throw new BadRequestException(
+        "Não foi possível identificar a igreja ativa.",
+      );
     }
 
     if (!this.canManageNews(currentUser, churchId)) {
       throw new ForbiddenException(
-        'Você não tem permissão para excluir novidades nesta igreja.',
+        "Você não tem permissão para excluir novidades nesta igreja.",
       );
     }
 
@@ -587,10 +749,10 @@ export class NewsService {
       where: { id: params.id, churchId },
     });
 
-    if (!existingPost) throw new NotFoundException('Novidade não encontrada.');
+    if (!existingPost) throw new NotFoundException("Novidade não encontrada.");
 
     await this.prisma.newsPost.delete({ where: { id: existingPost.id } });
 
-    return { success: true, message: 'Novidade excluída com sucesso.' };
+    return { success: true, message: "Novidade excluída com sucesso." };
   }
 }

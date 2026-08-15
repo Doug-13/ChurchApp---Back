@@ -9,12 +9,12 @@ import {
   Query,
   Req,
   UseGuards,
-} from '@nestjs/common';
-import { Request } from 'express';
-import { AuthGuard } from '../auth/auth.guard';
-import { NewsService } from './news.service';
-import { CreateNewsDto } from './dto/create-news.dto';
-import { UpdateNewsDto } from './dto/update-news.dto';
+} from "@nestjs/common";
+import { Request } from "express";
+import { AuthGuard } from "../auth/auth.guard";
+import { NewsService } from "./news.service";
+import { CreateNewsDto } from "./dto/create-news.dto";
+import { UpdateNewsDto } from "./dto/update-news.dto";
 
 type RequestWithUser = Request & {
   user?: {
@@ -28,7 +28,7 @@ type RequestWithUser = Request & {
   };
 };
 
-@Controller('news')
+@Controller("news")
 @UseGuards(AuthGuard)
 export class NewsController {
   constructor(private readonly newsService: NewsService) {}
@@ -47,12 +47,12 @@ export class NewsController {
   @Get()
   async findAll(
     @Req() req: RequestWithUser,
-    @Query('churchId')       churchId?:       string,
-    @Query('q')              q?:              string,
-    @Query('type')           type?:           string,
-    @Query('take')           take?:           string,
-    @Query('skip')           skip?:           string,
-    @Query('includeExpired') includeExpired?: string,
+    @Query("churchId") churchId?: string,
+    @Query("q") q?: string,
+    @Query("type") type?: string,
+    @Query("take") take?: string,
+    @Query("skip") skip?: string,
+    @Query("includeExpired") includeExpired?: string,
   ) {
     return this.newsService.findAll({
       user: req.user,
@@ -63,15 +63,15 @@ export class NewsController {
       skip,
       // Converte string "true" para boolean — apenas passa o flag, o service
       // valida se o usuário tem permissão de ADMIN/OWNER para ver expirados.
-      includeExpired: includeExpired === 'true',
+      includeExpired: includeExpired === "true",
     });
   }
 
-  @Get(':id')
+  @Get(":id")
   async findOne(
     @Req() req: RequestWithUser,
-    @Param('id') id: string,
-    @Query('churchId') churchId?: string,
+    @Param("id") id: string,
+    @Query("churchId") churchId?: string,
   ) {
     return this.newsService.findOne({ id, user: req.user, churchId });
   }
@@ -81,21 +81,21 @@ export class NewsController {
     return this.newsService.create({ dto, user: req.user });
   }
 
-  @Patch(':id')
+  @Patch(":id")
   async update(
     @Req() req: RequestWithUser,
-    @Param('id') id: string,
+    @Param("id") id: string,
     @Body() dto: UpdateNewsDto,
-    @Query('churchId') churchId?: string,
+    @Query("churchId") churchId?: string,
   ) {
     return this.newsService.update({ id, dto, user: req.user, churchId });
   }
 
-  @Delete(':id')
+  @Delete(":id")
   async remove(
     @Req() req: RequestWithUser,
-    @Param('id') id: string,
-    @Query('churchId') churchId?: string,
+    @Param("id") id: string,
+    @Query("churchId") churchId?: string,
   ) {
     return this.newsService.remove({ id, user: req.user, churchId });
   }
