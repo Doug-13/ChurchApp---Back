@@ -14,6 +14,7 @@ import { PrismaService } from "../prisma/prisma.service";
 import { NotificationsService } from "../notifications/notifications.service";
 import type { CreateEventDto } from "./dto/create-event.dto";
 import type { UpdateEventDto } from "./dto/update-event.dto";
+import type { UpsertEventStatisticsDto } from "./dto/upsert-event-statistics.dto";
 
 // ─── Helpers (sem alteração) ──────────────────────────────────────────────────
 
@@ -85,6 +86,70 @@ export class EventsService {
     if (!["OWNER", "ADMIN", "LEADER"].includes(member.role)) {
       throw new ForbiddenException("Você não tem permissão para gerenciar eventos.");
     }
+  }
+
+  private readPermission(extraPermissions: unknown, key: string): boolean {
+    let parsed: any = extraPermissions;
+    if (typeof parsed === "string") {
+      try {
+        parsed = JSON.parse(parsed);
+      } catch {
+        parsed = {};
+      }
+    }
+    return parsed && typeof parsed === "object" && parsed[key] === true;
+  }
+
+  private async assertStatisticsPermission(
+    churchId: string,
+    userId: string,
+    mode: "view" | "manage",
+  ) {
+    if (!userId) throw new ForbiddenException("Usuário não autenticado.");
+    const member = await this.prisma.churchMember.findFirst({
+      where: { churchId, userId, status: "ACTIVE" },
+      select: { role: true, extraPermissions: true },
+    });
+    if (!member) throw new ForbiddenException("Você não é membro ativo desta igreja.");
+
+    if (["OWNER", "ADMIN"].includes(member.role)) return member;
+
+    const canManage = this.readPermission(
+      member.extraPermissions,
+      "canManageEventStatistics",
+    );
+    const canView =
+      canManage ||
+      this.readPermission(member.extraPermissions, "canViewEventStatistics");
+
+    if (mode === "manage" && !canManage) {
+      throw new ForbiddenException("Você não tem permissão para registrar estatísticas.");
+    }
+    if (mode === "view" && !canView) {
+      throw new ForbiddenException("Você não tem permissão para visualizar estatísticas.");
+    }
+    return member;
+  }
+
+  private async getPastEventOrThrow(churchId: string, eventId: string) {
+    const event = await this.prisma.event.findFirst({
+      where: { id: eventId, churchId },
+      select: { id: true, churchId: true, title: true, dateLabel: true, timeLabel: true },
+    });
+    if (!event) throw new NotFoundException("Evento não encontrado.");
+
+    const eventDate = new Date(
+      `${normalizeDateLabel(event.dateLabel)}T${event.timeLabel || "23:59"}:00`,
+    );
+    if (Number.isNaN(eventDate.getTime())) {
+      throw new BadRequestException("A data do evento é inválida.");
+    }
+    if (eventDate.getTime() > Date.now()) {
+      throw new BadRequestException(
+        "As estatísticas só podem ser registradas após o evento.",
+      );
+    }
+    return event;
   }
 
   private async assertMinistriesBelongToChurch(churchId: string, ministryIds: string[]) {
@@ -519,6 +584,169 @@ export class EventsService {
       status: upserted.status,
       roleName: upserted.roleName,
       notes: upserted.notes,
+    };
+  }
+
+  // ── Estatísticas pós-evento ──────────────────────────────────────────────
+
+  async getEventStatistics(churchId: string, userId: string, eventId: string) {
+    await this.assertStatisticsPermission(churchId, userId, "view");
+
+    const event = await this.prisma.event.findFirst({
+      where: { id: eventId, churchId },
+      select: { id: true, title: true, dateLabel: true },
+    });
+    if (!event) throw new NotFoundException("Evento não encontrado.");
+
+    const report = await this.prisma.eventReport.findUnique({
+      where: { eventId },
+      include: { visitors: { orderBy: { createdAt: "asc" } } },
+    });
+
+    return { event, report };
+  }
+
+  async upsertEventStatistics(
+    churchId: string,
+    userId: string,
+    eventId: string,
+    dto: UpsertEventStatisticsDto,
+  ) {
+    await this.assertStatisticsPermission(churchId, userId, "manage");
+    await this.getPastEventOrThrow(churchId, eventId);
+
+    const membersCount = Number(dto.membersCount || 0);
+    const visitorsCount = Number(dto.visitorsCount || 0);
+    const childrenCount = Number(dto.childrenCount || 0);
+    const decisionsCount = Number(dto.decisionsCount || 0);
+    const followUpCount = Number(dto.followUpCount || 0);
+    const totalAttendance = membersCount + visitorsCount + childrenCount;
+    const visitors = Array.isArray(dto.visitors) ? dto.visitors : [];
+
+    if (visitors.length > visitorsCount) {
+      throw new BadRequestException(
+        "A quantidade de visitantes identificados não pode superar o total de visitantes.",
+      );
+    }
+
+    const visitorData = visitors.map((visitor) => {
+      const name = String(visitor.name || "").trim();
+      if (!name) throw new BadRequestException("Informe o nome de cada visitante cadastrado.");
+      const wantsContact = visitor.wantsContact === true;
+      return {
+        name,
+        phone: toStringOrNull(visitor.phone),
+        email: toStringOrNull(visitor.email),
+        neighborhood: toStringOrNull(visitor.neighborhood),
+        howKnewChurch: toStringOrNull(visitor.howKnewChurch),
+        firstVisit: visitor.firstVisit === true,
+        wantsContact,
+        followUpStatus: wantsContact
+          ? visitor.followUpStatus || "PENDING"
+          : "NOT_REQUESTED",
+        notes: toStringOrNull(visitor.notes),
+      };
+    });
+
+    await this.prisma.$transaction(async (tx) => {
+      const existing = await tx.eventReport.findUnique({
+        where: { eventId },
+        select: { id: true },
+      });
+
+      const report = existing
+        ? await tx.eventReport.update({
+            where: { eventId },
+            data: {
+              membersCount,
+              visitorsCount,
+              childrenCount,
+              decisionsCount,
+              followUpCount,
+              totalAttendance,
+              notes: toStringOrNull(dto.notes),
+              updatedById: userId,
+            },
+          })
+        : await tx.eventReport.create({
+            data: {
+              eventId,
+              churchId,
+              membersCount,
+              visitorsCount,
+              childrenCount,
+              decisionsCount,
+              followUpCount,
+              totalAttendance,
+              notes: toStringOrNull(dto.notes),
+              createdById: userId,
+              updatedById: userId,
+            },
+          });
+
+      await tx.eventVisitor.deleteMany({ where: { reportId: report.id } });
+      if (visitorData.length) {
+        await tx.eventVisitor.createMany({
+          data: visitorData.map((visitor) => ({ ...visitor, reportId: report.id })) as any,
+        });
+      }
+    });
+
+    return this.getEventStatistics(churchId, userId, eventId);
+  }
+
+  async getStatisticsSummary(churchId: string, userId: string) {
+    await this.assertStatisticsPermission(churchId, userId, "view");
+
+    const reports = await this.prisma.eventReport.findMany({
+      where: { churchId },
+      orderBy: { event: { dateLabel: "desc" } },
+      include: {
+        event: { select: { id: true, title: true, dateLabel: true } },
+        visitors: {
+          where: { wantsContact: true },
+          select: { id: true, followUpStatus: true },
+        },
+      },
+    });
+
+    const totals = reports.reduce(
+      (acc, report) => ({
+        attendance: acc.attendance + report.totalAttendance,
+        members: acc.members + report.membersCount,
+        visitors: acc.visitors + report.visitorsCount,
+        children: acc.children + report.childrenCount,
+        decisions: acc.decisions + report.decisionsCount,
+        followUps: acc.followUps + report.followUpCount,
+      }),
+      { attendance: 0, members: 0, visitors: 0, children: 0, decisions: 0, followUps: 0 },
+    );
+
+    const pendingContacts = reports.reduce(
+      (count, report) =>
+        count + report.visitors.filter((v) => v.followUpStatus === "PENDING").length,
+      0,
+    );
+
+    return {
+      reportsCount: reports.length,
+      totals,
+      averageAttendance: reports.length
+        ? Math.round(totals.attendance / reports.length)
+        : 0,
+      visitorPercentage: totals.attendance
+        ? Number(((totals.visitors / totals.attendance) * 100).toFixed(1))
+        : 0,
+      pendingContacts,
+      events: reports.map((report) => ({
+        event: report.event,
+        totalAttendance: report.totalAttendance,
+        membersCount: report.membersCount,
+        visitorsCount: report.visitorsCount,
+        childrenCount: report.childrenCount,
+        decisionsCount: report.decisionsCount,
+        followUpCount: report.followUpCount,
+      })),
     };
   }
 }

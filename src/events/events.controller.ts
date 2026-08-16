@@ -13,6 +13,7 @@ import { EventsService } from "./events.service";
 import { AuthGuard } from "../auth/auth.guard";
 import type { CreateEventDto } from "./dto/create-event.dto";
 import type { UpdateEventDto } from "./dto/update-event.dto";
+import type { UpsertEventStatisticsDto } from "./dto/upsert-event-statistics.dto";
 
 @Controller("churches/:churchId/events")
 @UseGuards(AuthGuard)
@@ -53,6 +54,35 @@ export class EventsController {
     const userId = req?.user?.id;
     this.logger.log(`GET /churches/${churchId}/events/my-assignments userId=${userId}`);
     return this.events.getMyAssignments(churchId, userId);
+  }
+
+  // ── Estatísticas pós-evento — antes de :eventId ───────────────────────────
+
+  @Get("statistics/summary")
+  async statisticsSummary(
+    @Param("churchId") churchId: string,
+    @Req() req: any,
+  ) {
+    return this.events.getStatisticsSummary(churchId, req?.user?.id);
+  }
+
+  @Get(":eventId/statistics")
+  async getStatistics(
+    @Param("churchId") churchId: string,
+    @Param("eventId") eventId: string,
+    @Req() req: any,
+  ) {
+    return this.events.getEventStatistics(churchId, req?.user?.id, eventId);
+  }
+
+  @Patch(":eventId/statistics")
+  async upsertStatistics(
+    @Param("churchId") churchId: string,
+    @Param("eventId") eventId: string,
+    @Body() dto: UpsertEventStatisticsDto,
+    @Req() req: any,
+  ) {
+    return this.events.upsertEventStatistics(churchId, req?.user?.id, eventId, dto);
   }
 
   // ── Confirm / decline ─────────────────────────────────────────────────────────

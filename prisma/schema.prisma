@@ -75,6 +75,7 @@ model Church {
   schedules     Schedule[]
   repertoires   Repertoire[]
   songs         Song[]
+  eventReports  EventReport[]
 
   activeUsers User[] @relation("ActiveChurch")
 
@@ -318,6 +319,7 @@ model Event {
   assignments EventAssignment[]
   ministries  EventMinistry[]
   repertoires Repertoire[]
+  report      EventReport?
 
   @@index([churchId, dateLabel])
   @@index([createdById])
@@ -353,6 +355,51 @@ model EventAssignment {
   @@index([eventId])
   @@index([memberId])
   @@index([userId])
+}
+
+model EventReport {
+  id              String   @id @default(cuid())
+  eventId         String   @unique
+  churchId        String
+  membersCount    Int      @default(0)
+  visitorsCount   Int      @default(0)
+  childrenCount   Int      @default(0)
+  decisionsCount  Int      @default(0)
+  followUpCount   Int      @default(0)
+  totalAttendance Int      @default(0)
+  notes           String?
+  createdById     String
+  updatedById     String
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  event    Event          @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  church   Church         @relation(fields: [churchId], references: [id], onDelete: Cascade)
+  visitors EventVisitor[]
+
+  @@index([churchId])
+  @@index([churchId, createdAt])
+}
+
+model EventVisitor {
+  id             String                @id @default(cuid())
+  reportId       String
+  name           String
+  phone          String?
+  email          String?
+  neighborhood   String?
+  howKnewChurch  String?
+  firstVisit     Boolean               @default(false)
+  wantsContact   Boolean               @default(false)
+  followUpStatus VisitorFollowUpStatus @default(NOT_REQUESTED)
+  notes          String?
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
+
+  report EventReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+
+  @@index([reportId])
+  @@index([reportId, wantsContact])
 }
 
 model CellMeeting {
@@ -539,6 +586,14 @@ enum EventAssignmentStatus {
   PENDING
   CONFIRMED
   DECLINED
+}
+
+enum VisitorFollowUpStatus {
+  NOT_REQUESTED
+  PENDING
+  IN_CONTACT
+  COMPLETED
+  NO_INTEREST
 }
 
 enum NotificationType {
