@@ -6,6 +6,7 @@ import {
   Param,
   Patch,
   Post,
+  Query,
   Req,
   UseGuards,
 } from "@nestjs/common";
@@ -57,6 +58,19 @@ export class EventsController {
   }
 
   // ── Estatísticas pós-evento — antes de :eventId ───────────────────────────
+
+  @Get("statistics/dashboard")
+  async statisticsDashboard(
+    @Param("churchId") churchId: string,
+    @Query("month") month: string | undefined,
+    @Req() req: any,
+  ) {
+    return this.events.getStatisticsDashboard(
+      churchId,
+      req?.user?.id,
+      month,
+    );
+  }
 
   @Get("statistics/summary")
   async statisticsSummary(

@@ -749,4 +749,196 @@ export class EventsService {
       })),
     };
   }
+
+  async getStatisticsDashboard(
+    churchId: string,
+    userId: string,
+    requestedMonth?: string,
+  ) {
+    await this.assertStatisticsPermission(churchId, userId, "view");
+
+    const now = new Date();
+    const fallbackMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+    const month = String(requestedMonth || fallbackMonth).trim();
+
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+      throw new BadRequestException("Mês inválido. Use o formato AAAA-MM.");
+    }
+
+    const [yearText, monthText] = month.split("-");
+    const year = Number(yearText);
+    const monthNumber = Number(monthText);
+    const lastDay = new Date(year, monthNumber, 0).getDate();
+    const startDate = `${month}-01`;
+    const endDate = `${month}-${String(lastDay).padStart(2, "0")}`;
+
+    const previousDate = new Date(year, monthNumber - 2, 1);
+    const previousMonth = `${previousDate.getFullYear()}-${String(
+      previousDate.getMonth() + 1,
+    ).padStart(2, "0")}`;
+    const previousLastDay = new Date(
+      previousDate.getFullYear(),
+      previousDate.getMonth() + 1,
+      0,
+    ).getDate();
+
+    const reportInclude = {
+      event: {
+        select: {
+          id: true,
+          title: true,
+          dateLabel: true,
+          timeLabel: true,
+          location: true,
+        },
+      },
+      visitors: {
+        orderBy: { name: "asc" as const },
+        select: {
+          id: true,
+          name: true,
+          phone: true,
+          email: true,
+          neighborhood: true,
+          howKnewChurch: true,
+          firstVisit: true,
+          wantsContact: true,
+          followUpStatus: true,
+          notes: true,
+          createdAt: true,
+        },
+      },
+    };
+
+    const [reports, previousReports] = await Promise.all([
+      this.prisma.eventReport.findMany({
+        where: {
+          churchId,
+          event: { dateLabel: { gte: startDate, lte: endDate } },
+        },
+        include: reportInclude,
+        orderBy: { event: { dateLabel: "asc" } },
+      }),
+      this.prisma.eventReport.findMany({
+        where: {
+          churchId,
+          event: {
+            dateLabel: {
+              gte: `${previousMonth}-01`,
+              lte: `${previousMonth}-${String(previousLastDay).padStart(2, "0")}`,
+            },
+          },
+        },
+        select: {
+          totalAttendance: true,
+          visitorsCount: true,
+          decisionsCount: true,
+        },
+      }),
+    ]);
+
+    const totals = reports.reduce(
+      (acc, report) => {
+        acc.attendance += report.totalAttendance;
+        acc.members += report.membersCount;
+        acc.visitors += report.visitorsCount;
+        acc.children += report.childrenCount;
+        acc.decisions += report.decisionsCount;
+        acc.followUps += report.followUpCount;
+        acc.identifiedVisitors += report.visitors.length;
+        return acc;
+      },
+      {
+        attendance: 0,
+        members: 0,
+        visitors: 0,
+        children: 0,
+        decisions: 0,
+        followUps: 0,
+        identifiedVisitors: 0,
+      },
+    );
+
+    const previousTotals = previousReports.reduce(
+      (acc, report) => {
+        acc.attendance += report.totalAttendance;
+        acc.visitors += report.visitorsCount;
+        acc.decisions += report.decisionsCount;
+        return acc;
+      },
+      { attendance: 0, visitors: 0, decisions: 0 },
+    );
+
+    const percentage = (part: number, total: number) =>
+      total ? Number(((part / total) * 100).toFixed(1)) : 0;
+
+    const growth = (current: number, previous: number) => {
+      if (!previous) return current > 0 ? 100 : 0;
+      return Number((((current - previous) / previous) * 100).toFixed(1));
+    };
+
+    const allVisitors = reports.flatMap((report) =>
+      report.visitors.map((visitor) => ({
+        ...visitor,
+        event: report.event,
+      })),
+    );
+
+    const visitorsWithPhone = allVisitors.filter((visitor) =>
+      Boolean(String(visitor.phone || "").replace(/\D/g, "")),
+    );
+    const pendingContacts = allVisitors.filter(
+      (visitor) =>
+        visitor.wantsContact && visitor.followUpStatus === "PENDING",
+    );
+    const firstVisits = allVisitors.filter((visitor) => visitor.firstVisit);
+
+    const bestEvent = reports.reduce<any>((best, report) => {
+      if (!best || report.totalAttendance > best.totalAttendance) return report;
+      return best;
+    }, null);
+
+    return {
+      month,
+      previousMonth,
+      period: { startDate, endDate },
+      reportsCount: reports.length,
+      totals,
+      indicators: {
+        averageAttendance: reports.length
+          ? Math.round(totals.attendance / reports.length)
+          : 0,
+        visitorPercentage: percentage(totals.visitors, totals.attendance),
+        decisionPercentage: percentage(totals.decisions, totals.visitors),
+        identificationPercentage: percentage(
+          totals.identifiedVisitors,
+          totals.visitors,
+        ),
+        attendanceGrowth: growth(totals.attendance, previousTotals.attendance),
+        visitorGrowth: growth(totals.visitors, previousTotals.visitors),
+        firstVisits: firstVisits.length,
+        visitorsWithPhone: visitorsWithPhone.length,
+        pendingContacts: pendingContacts.length,
+      },
+      previousTotals,
+      bestEvent: bestEvent
+        ? {
+            event: bestEvent.event,
+            totalAttendance: bestEvent.totalAttendance,
+            visitorsCount: bestEvent.visitorsCount,
+          }
+        : null,
+      events: reports.map((report) => ({
+        event: report.event,
+        totalAttendance: report.totalAttendance,
+        membersCount: report.membersCount,
+        visitorsCount: report.visitorsCount,
+        childrenCount: report.childrenCount,
+        decisionsCount: report.decisionsCount,
+        followUpCount: report.followUpCount,
+        identifiedVisitors: report.visitors.length,
+      })),
+      visitors: allVisitors,
+    };
+  }
 }
