@@ -31,6 +31,7 @@ model User {
   ministryLinks       MinistryMember[]
   newsCreated         NewsPost[]       @relation("NewsCreatedBy")
   notifications       Notification[]   @relation("UserNotifications")
+  pushDevices         PushDevice[]
   schedulesCreated    Schedule[]       @relation("ScheduleCreatedBy")
   repertoiresCreated  Repertoire[]     @relation("RepertoireCreatedBy")
   songsCreated        Song[]           @relation("SongCreatedBy")
@@ -256,6 +257,23 @@ model Notification {
   @@index([userId, read])
   @@index([userId, createdAt])
   @@index([churchId])
+}
+
+model PushDevice {
+  id         String   @id @default(cuid())
+  userId     String
+  token      String   @unique
+  platform   String   @db.VarChar(20)
+  deviceName String?  @db.VarChar(120)
+  active     Boolean  @default(true)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+  lastSeenAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([userId, active])
 }
 
 model Ministry {
