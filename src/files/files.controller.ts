@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   Param,
   Post,
@@ -65,10 +66,23 @@ export class FilesController {
       );
     }
 
-    return this.filesService.uploadFile(
+    const uploaded = await this.filesService.uploadFile(
       file,
       String(userId),
     );
+
+    /**
+     * `url` passa a ser um link permanente (não expira).
+     * `signedUrl` é a URL temporária de 1 hora, caso alguém precise.
+     */
+    const host = req.get?.('host');
+    const fallback = host ? `${req.protocol}://${host}` : undefined;
+
+    return {
+      ...uploaded,
+      signedUrl: uploaded.url,
+      url: this.filesService.getPermanentUrl(uploaded.key, fallback),
+    };
   }
 
   /**
@@ -89,6 +103,8 @@ export class FilesController {
         'Informe a chave do arquivo',
       );
     }
+
+    this.assertAppKey(key);
 
     const exists =
       await this.filesService.fileExists(key);
@@ -124,6 +140,8 @@ export class FilesController {
       );
     }
 
+    this.assertAppKey(key);
+
     const exists =
       await this.filesService.fileExists(key);
 
@@ -144,6 +162,9 @@ export class FilesController {
   async delete(
     @Param('key')
     encodedKey: string,
+
+    @Req()
+    req: any,
   ) {
     if (!encodedKey) {
       throw new BadRequestException(
@@ -153,11 +174,34 @@ export class FilesController {
 
     const key = decodeURIComponent(encodedKey);
 
+    /**
+     * Cada usuário só pode remover arquivos que ele mesmo enviou.
+     * As chaves são geradas como users/{userId}/uploads/...
+     */
+    const userId = req.user?.id;
+    if (!userId || !key.startsWith(`users/${userId}/`)) {
+      throw new ForbiddenException(
+        'Você não tem permissão para remover este arquivo',
+      );
+    }
+
     await this.filesService.deleteFile(key);
 
     return {
       message: 'Arquivo removido com sucesso',
       key,
     };
+  }
+
+  /**
+   * Só aceita chaves geradas pelo próprio upload do app
+   * (users/{userId}/uploads/...), sem caminhos relativos.
+   */
+  private assertAppKey(key: string) {
+    if (!FilesService.isAppKey(key)) {
+      throw new ForbiddenException(
+        'Chave de arquivo inválida',
+      );
+    }
   }
 }

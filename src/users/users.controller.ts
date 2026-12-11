@@ -2,6 +2,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   Patch,
@@ -28,7 +29,6 @@ export class UsersController {
   @Get("me")
   async me(@Req() req: any) {
     const userId = req.user?.id;
-    console.log("🟩 [UsersController] GET /users/me => userId", userId);
     return this.usersService.getMe(userId);
   }
 
@@ -37,12 +37,18 @@ export class UsersController {
 
   @Patch("me")
   async updateMe(@Req() req: any, @Body() dto: UpdateMeDto) {
-    console.log("🟨 [UsersController] PATCH /users/me => req.user", req.user);
-    console.log("🟨 [UsersController] PATCH /users/me => dto", dto);
     const updated = await this.usersService.updateMe(req.user?.id, dto);
     req.user = updated;
-    console.log("🟩 [UsersController] PATCH /users/me => updated", updated);
     return updated;
+  }
+
+  // ── DELETE /users/me ───────────────────────────────────────────────────────
+  // Exclui a conta do usuário autenticado (exigência da Google Play).
+  // Remove vínculos, dispositivos, notificações, arquivos e o login no Firebase.
+
+  @Delete("me")
+  async deleteMe(@Req() req: any) {
+    return this.usersService.deleteAccount(req.user.id);
   }
 
   // ── GET /users/members ─────────────────────────────────────────────────────
@@ -51,7 +57,6 @@ export class UsersController {
 
   @Get("members")
   async churchMembers(@Req() req: any) {
-    console.log("🟩 [UsersController] GET /users/members userId", req.user?.id);
     return this.usersService.getChurchMembers(req.user.id);
   }
 
@@ -65,7 +70,6 @@ export class UsersController {
     @Req() req: any,
     @Param("userId") targetUserId: string,
   ) {
-    console.log("🟩 [UsersController] GET /users/members/:userId/full", targetUserId);
     return this.usersService.getMemberFull(req.user.id, targetUserId);
   }
 
@@ -84,10 +88,6 @@ export class UsersController {
     @Param("userId") targetUserId: string,
     @Body() dto: UpdatePermissionsDto,
   ) {
-    console.log(
-      "🟩 [UsersController] PUT /users/members/:userId/permissions",
-      { targetUserId, dto },
-    );
     return this.usersService.updateMemberPermissions(
       req.user.id,
       targetUserId,
@@ -101,7 +101,6 @@ export class UsersController {
 
   @Get("me/dashboard")
   async myDashboard(@Req() req: any) {
-    console.log("🟩 [UsersController] GET /users/me/dashboard userId", req.user?.id);
     return this.usersService.getMyDashboard(req.user.id);
   }
 
@@ -110,7 +109,6 @@ export class UsersController {
 
   @Get("me/ministries")
   async myMinistries(@Req() req: any) {
-    console.log("🟩 [UsersController] GET /users/me/ministries userId", req.user?.id);
     return this.usersService.getMyMinistries(req.user.id);
   }
 
@@ -119,7 +117,6 @@ export class UsersController {
 
   @Get("me/leader-cells")
   async myLeaderCells(@Req() req: any) {
-    console.log("🟩 [UsersController] GET /users/me/leader-cells userId", req.user?.id);
     return this.usersService.getMyLeaderCells(req.user.id);
   }
 }

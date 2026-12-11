@@ -6,6 +6,8 @@ import {
 
 import {
   DeleteObjectCommand,
+  DeleteObjectsCommand,
+  ListObjectsV2Command,
   GetObjectCommand,
   HeadObjectCommand,
   PutObjectCommand,
@@ -19,6 +21,27 @@ import { extname } from 'path';
 
 @Injectable()
 export class FilesService {
+  /**
+   * Chaves geradas pelo upload do app: users/{userId}/uploads/...
+   */
+  static isAppKey(key: string): boolean {
+    return (
+      typeof key === 'string' &&
+      /^users\/[^/]+\/uploads\/[^?#]+$/.test(key) &&
+      !key.includes('..')
+    );
+  }
+
+  /**
+   * Link permanente servido por GET /files/view/{key}.
+   * PUBLIC_API_URL deve apontar para o backend (ex.: https://churchapp-back.onrender.com).
+   */
+  getPermanentUrl(key: string, fallbackBaseUrl?: string): string {
+    const base = (process.env.PUBLIC_API_URL || fallbackBaseUrl || '').replace(/\/+$/, '');
+    const path = key.split('/').map(encodeURIComponent).join('/');
+    return `${base}/files/view/${path}`;
+  }
+
   private readonly r2: S3Client;
   private readonly bucketName: string;
 
@@ -323,5 +346,47 @@ export class FilesService {
         'Não foi possível remover o arquivo',
       );
     }
+  }
+
+  /**
+   * Remove todos os arquivos enviados por um usuário
+   * (prefixo users/{userId}/). Usado na exclusão de conta.
+   * Retorna quantos objetos foram removidos.
+   */
+  async deleteUserFiles(userId: string): Promise<number> {
+    if (!userId) return 0;
+
+    const prefix = `users/${userId}/`;
+    let token: string | undefined;
+    let removed = 0;
+
+    do {
+      const page = await this.r2.send(
+        new ListObjectsV2Command({
+          Bucket: this.bucketName,
+          Prefix: prefix,
+          ContinuationToken: token,
+        }),
+      );
+
+      const objects = (page.Contents ?? [])
+        .map((o) => o.Key)
+        .filter((k): k is string => !!k)
+        .map((Key) => ({ Key }));
+
+      if (objects.length) {
+        await this.r2.send(
+          new DeleteObjectsCommand({
+            Bucket: this.bucketName,
+            Delete: { Objects: objects, Quiet: true },
+          }),
+        );
+        removed += objects.length;
+      }
+
+      token = page.IsTruncated ? page.NextContinuationToken : undefined;
+    } while (token);
+
+    return removed;
   }
 }

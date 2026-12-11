@@ -28,11 +28,23 @@ export class AuthGuard implements CanActivate {
     const name = (decoded.name as string) ?? null;
     const photoUrl = (decoded.picture as string) ?? null;
 
-    const user = await this.prisma.user.upsert({
-      where: { firebaseUid },
-      create: { firebaseUid, email, name, photoUrl },
-      update: { email, name, photoUrl },
-    });
+    // Só grava no banco quando o usuário é novo ou o e-mail mudou.
+    // Nome e foto são editados no app (PATCH /users/me) e não devem ser
+    // sobrescritos pelos dados do token a cada requisição.
+    let user = await this.prisma.user.findUnique({ where: { firebaseUid } });
+
+    if (!user) {
+      user = await this.prisma.user.upsert({
+        where: { firebaseUid },
+        create: { firebaseUid, email, name, photoUrl },
+        update: {},
+      });
+    } else if (email && user.email !== email) {
+      user = await this.prisma.user.update({
+        where: { id: user.id },
+        data: { email },
+      });
+    }
 
     req.user = user; // user do banco (não o decoded)
     req.firebase = decoded;

@@ -1,4 +1,6 @@
 import { Module } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
@@ -27,6 +29,9 @@ import { FilesModule } from './files/files.module';
 
 @Module({
   imports: [
+    // Limite de requisições por IP: 120 por minuto.
+    ThrottlerModule.forRoot([{ ttl: 60_000, limit: 120 }]),
+
     UsersModule,
     ChurchesModule,
     MinistriesModule,
@@ -50,6 +55,7 @@ import { FilesModule } from './files/files.module';
   ],
 
   providers: [
+    { provide: APP_GUARD, useClass: ThrottlerGuard },
     AppService,
     SchedulesService,
     NotificationsService,

@@ -1,4 +1,7 @@
+jest.mock('../auth/firebase-admin', () => ({ initFirebaseAdmin: jest.fn(), admin: {} }));
+
 import { Test, TestingModule } from '@nestjs/testing';
+import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from './notifications.service';
 
 describe('NotificationsService', () => {
@@ -6,7 +9,10 @@ describe('NotificationsService', () => {
 
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
-      providers: [NotificationsService],
+      providers: [
+        NotificationsService,
+        { provide: PrismaService, useValue: {} },
+      ],
     }).compile();
 
     service = module.get<NotificationsService>(NotificationsService);

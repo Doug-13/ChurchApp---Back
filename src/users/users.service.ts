@@ -6,6 +6,8 @@ import {
   NotFoundException,
 } from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service";
+import { FilesService } from "../files/files.service";
+import { admin, initFirebaseAdmin } from "../auth/firebase-admin";
 
 // ─── Constantes de permissões ─────────────────────────────────────────────────
 
@@ -36,9 +38,14 @@ const ALLOWED_PERM_KEYS = new Set([
 
 @Injectable()
 export class UsersService {
-  constructor(private readonly prisma: PrismaService) { }
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly files: FilesService,
+  ) { }
 
   private log(message: string, data?: any) {
+    // Logs detalhados só fora de produção: eles incluem dados pessoais.
+    if (process.env.NODE_ENV === "production") return;
     if (data !== undefined) {
       console.log(`🟦 [UsersService] ${message}`, data);
       return;
@@ -738,6 +745,18 @@ export class UsersService {
     const targetWeight = ROLE_WEIGHT[targetMembership.role as string] ?? 0;
     const newWeight = ROLE_WEIGHT[data.role] ?? 0;
 
+    // Não deixa a igreja sem responsável (OWNER)
+    if (targetMembership.role === "OWNER" && data.role !== "OWNER") {
+      const owners = await (this.prisma as any).churchMember.count({
+        where: { churchId, role: "OWNER", status: "ACTIVE" },
+      });
+      if (owners <= 1) {
+        throw new ForbiddenException(
+          "A igreja precisa ter pelo menos um responsável. Promova outra pessoa antes de alterar este acesso.",
+        );
+      }
+    }
+
     // ADMIN não pode mexer em OWNER nem promover a OWNER
     if (requesterRole === "ADMIN" && (targetWeight >= 4 || newWeight >= 4)) {
       throw new ForbiddenException(
@@ -781,5 +800,73 @@ export class UsersService {
       role: updated.role as string,
       extraPermissions: (updated.extraPermissions as Record<string, boolean>) ?? {},
     };
+  }
+
+  // ─── deleteAccount ───────────────────────────────────────────────────────────
+  // Exclusão de conta pedida pelo próprio usuário (exigência da Google Play / LGPD).
+  // 1. Bloqueia se ele for o único responsável (OWNER) de uma igreja com outros membros.
+  // 2. Apaga os dados pessoais no banco (vínculos, push, notificações) e desvincula
+  //    o que ele criou (eventos, avisos, escalas), que continuam pertencendo à igreja.
+  // 3. Remove os arquivos enviados por ele e o login no Firebase.
+
+  async deleteAccount(userId: string): Promise<{ success: true }> {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, firebaseUid: true },
+    });
+    if (!user) throw new NotFoundException("Usuário não encontrado.");
+
+    const ownerships = await this.prisma.churchMember.findMany({
+      where: { userId, role: "OWNER", status: "ACTIVE" },
+      select: { churchId: true, church: { select: { name: true } } },
+    });
+
+    for (const o of ownerships) {
+      const [otherOwners, otherMembers] = await Promise.all([
+        this.prisma.churchMember.count({
+          where: { churchId: o.churchId, role: "OWNER", status: "ACTIVE", NOT: { userId } },
+        }),
+        this.prisma.churchMember.count({
+          where: { churchId: o.churchId, status: "ACTIVE", NOT: { userId } },
+        }),
+      ]);
+      if (otherOwners === 0 && otherMembers > 0) {
+        throw new ForbiddenException(
+          `Você é o único responsável pela igreja "${o.church?.name ?? ""}". Promova outra pessoa a responsável antes de excluir sua conta.`,
+        );
+      }
+    }
+
+    await this.prisma.$transaction([
+      this.prisma.event.updateMany({ where: { createdById: userId }, data: { createdById: null } }),
+      this.prisma.newsPost.updateMany({ where: { createdById: userId }, data: { createdById: null } }),
+      this.prisma.schedule.updateMany({ where: { createdById: userId }, data: { createdById: null } }),
+      this.prisma.cellMeeting.updateMany({ where: { createdById: userId }, data: { createdById: null } }),
+      this.prisma.repertoire.updateMany({ where: { createdById: userId }, data: { createdById: null } }),
+      this.prisma.song.updateMany({ where: { createdById: userId }, data: { createdById: null } }),
+      // Cadastro no rol da igreja: mantém o histórico de presença, sem dados pessoais.
+      this.prisma.member.updateMany({
+        where: { userId },
+        data: { userId: null, fullName: "Membro removido", phone: null, photoUrl: null, status: "INACTIVE" },
+      }),
+      this.prisma.user.delete({ where: { id: userId } }),
+    ]);
+
+    try {
+      await this.files.deleteUserFiles(userId);
+    } catch (e) {
+      console.error("[UsersService] deleteAccount: falha ao remover arquivos", userId, e);
+    }
+
+    try {
+      initFirebaseAdmin();
+      await admin.auth().deleteUser(user.firebaseUid);
+    } catch (e: any) {
+      if (e?.code !== "auth/user-not-found") {
+        console.error("[UsersService] deleteAccount: falha ao remover login no Firebase", userId, e);
+      }
+    }
+
+    return { success: true };
   }
 }

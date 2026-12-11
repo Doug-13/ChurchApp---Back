@@ -4,6 +4,7 @@ import { AuthModule } from '../auth/auth.module';
 import { PrismaModule } from '../prisma/prisma.module';
 
 import { FilesController } from './files.controller';
+import { FilesViewController } from './files-view.controller';
 import { FilesService } from './files.service';
 
 @Module({
@@ -13,6 +14,7 @@ import { FilesService } from './files.service';
   ],
 
   controllers: [
+    FilesViewController,
     FilesController,
   ],
 

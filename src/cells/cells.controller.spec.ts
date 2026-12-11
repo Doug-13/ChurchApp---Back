@@ -1,4 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { AuthGuard } from '../auth/auth.guard';
 import { CellsController } from './cells.controller';
 import { CellsService } from './cells.service';
 
@@ -8,8 +9,11 @@ describe('CellsController', () => {
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
       controllers: [CellsController],
-      providers: [CellsService],
-    }).compile();
+      providers: [{ provide: CellsService, useValue: {} }],
+    })
+      .overrideGuard(AuthGuard)
+      .useValue({ canActivate: () => true })
+      .compile();
 
     controller = module.get<CellsController>(CellsController);
   });
