@@ -65,6 +65,12 @@ model Church {
   social           Json?
   terminology      Json?
 
+  // Plano sem anúncios: liberado manualmente (Pix/boleto) ou por assinatura na Google Play.
+  adFree       Boolean   @default(false)
+  adFreeUntil  DateTime?
+  adFreeSource String?   @db.VarChar(20)
+  adFreeNote   String?   @db.VarChar(200)
+
   cells         Cell[]
   cellMeetings  CellMeeting[]
   members       ChurchMember[]

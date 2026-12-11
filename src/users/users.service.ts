@@ -8,6 +8,7 @@ import {
 import { PrismaService } from "../prisma/prisma.service";
 import { FilesService } from "../files/files.service";
 import { admin, initFirebaseAdmin } from "../auth/firebase-admin";
+import { isAdFreeActive, isPlatformAdmin } from "../billing/ad-free";
 
 // ─── Constantes de permissões ─────────────────────────────────────────────────
 
@@ -271,9 +272,26 @@ export class UsersService {
 
     this.log("getMe: membership resolved", membership);
 
+    // Plano sem anúncios da igreja ativa
+    const adsChurchId = membership?.churchId ?? activeChurchId ?? null;
+    const adsChurch = adsChurchId
+      ? await (this.prisma as any).church.findUnique({
+        where: { id: adsChurchId },
+        select: { adFree: true, adFreeUntil: true },
+      })
+      : null;
+    const adFree = isAdFreeActive(adsChurch);
+
     return {
       ...user,
       membership: membership ?? null,
+      // Só controla a exibição do painel no app; as rotas conferem de novo.
+      isPlatformAdmin: isPlatformAdmin(user.email),
+      ads: {
+        showAds: !adFree,
+        adFree,
+        adFreeUntil: adFree ? adsChurch?.adFreeUntil ?? null : null,
+      },
     };
   }
 

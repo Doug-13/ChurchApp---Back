@@ -26,6 +26,7 @@ import { RepertoiresModule } from './repertoires/repertoires.module';
 import { SongsModule } from './songs/songs.module';
 
 import { FilesModule } from './files/files.module';
+import { BillingModule } from './billing/billing.module';
 
 @Module({
   imports: [
@@ -46,6 +47,9 @@ import { FilesModule } from './files/files.module';
 
     // Cloudflare R2
     FilesModule,
+
+    // Plano sem anúncios
+    BillingModule,
   ],
 
   controllers: [
