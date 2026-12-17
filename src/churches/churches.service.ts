@@ -518,6 +518,60 @@ export class ChurchesService {
   }
 
   // ===========================================================================
+  // ENTRAR POR CÓDIGO (código = slug da igreja; funciona para igrejas privadas)
+  // ===========================================================================
+
+  async joinByCode(code: string, userId: string) {
+    const normalized = String(code || "").trim().toLowerCase();
+
+    if (!normalized) {
+      throw new BadRequestException("Informe o código da igreja.");
+    }
+
+    const church = await this.prisma.church.findFirst({
+      where: { OR: [{ slug: normalized }, { id: String(code).trim() }] },
+      select: {
+        id: true,
+        name: true,
+        city: true,
+        state: true,
+        logoUrl: true,
+        isPublic: true,
+        requiresApproval: true,
+      },
+    });
+
+    if (!church) {
+      throw new NotFoundException("Nenhuma igreja encontrada com esse código.");
+    }
+
+    const membership = await this.join(church.id, userId);
+
+    return { ...membership, church };
+  }
+
+  // ===========================================================================
+  // CANCELAR A PRÓPRIA SOLICITAÇÃO PENDENTE
+  // ===========================================================================
+
+  async cancelJoinRequest(churchId: string, userId: string) {
+    const membership = await this.prisma.churchMember.findUnique({
+      where: { churchId_userId: { churchId, userId } },
+      select: { status: true },
+    });
+
+    if (!membership || membership.status !== ChurchMemberStatus.PENDING) {
+      throw new NotFoundException("Nenhuma solicitação pendente nesta igreja.");
+    }
+
+    await this.prisma.churchMember.delete({
+      where: { churchId_userId: { churchId, userId } },
+    });
+
+    return { ok: true };
+  }
+
+  // ===========================================================================
   // PENDENTES
   // ===========================================================================
 
@@ -741,6 +795,12 @@ export class ChurchesService {
           "Apenas outro OWNER pode bloquear um OWNER.",
         );
       }
+
+      // Tira a igreja ativa do membro bloqueado para que o app não o deixe entrar.
+      await this.prisma.user.updateMany({
+        where: { id: targetUserId, activeChurchId: churchId },
+        data: { activeChurchId: null },
+      });
 
       const updated = await this.prisma.churchMember.update({
         where: {

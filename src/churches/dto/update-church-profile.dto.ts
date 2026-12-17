@@ -32,6 +32,8 @@ export class UpdateChurchProfileDto {
   @IsOptional() @IsString() about?: string;
   @IsOptional() @IsString() serviceTimes?: string;
   @IsOptional() @IsBoolean() acceptingMembers?: boolean;
+  @IsOptional() @IsBoolean() isPublic?: boolean;
+  @IsOptional() @IsBoolean() requiresApproval?: boolean;
 
   // ✅ AGORA aceita
   @IsOptional() @IsString() city?: string;

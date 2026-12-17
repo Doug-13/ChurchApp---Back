@@ -212,61 +212,102 @@ export class UsersService {
 
     if (!user) throw new NotFoundException("Usuário não encontrado.");
 
-    if (!user.activeChurchId) {
-      const membership = await (this.prisma as any).churchMember.findFirst({
-        where: { userId, status: "ACTIVE" },
-        select: { churchId: true, role: true },
-        orderBy: { createdAt: "desc" },
-      });
+    // ── Resolve o vínculo ATIVO na igreja ativa ────────────────────────────
+    // O activeChurchId só é devolvido quando o usuário tem vínculo ACTIVE nela.
+    // Se ele foi bloqueado ou removido, procuramos outra igreja ativa; se não
+    // houver, o activeChurchId é limpo para o app mandar ao portão de igreja.
+    const memberSelect = {
+      role: true,
+      status: true,
+      churchId: true,
+      extraPermissions: true,
+    };
+    const userIds = [userId, ...(user.firebaseUid ? [user.firebaseUid] : [])];
 
-      if (membership?.churchId) {
-        await (this.prisma as any).user.update({
-          where: { id: userId },
-          data: { activeChurchId: membership.churchId },
-        });
-        (user as any).activeChurchId = membership.churchId;
-      }
-    }
+    const previousChurchId = (user as any).activeChurchId as string | null;
 
-    // Retorna membership completo (com extraPermissions) para o AuthContext.
-    // Tenta pelo userId primeiro, depois pelo firebaseUid como fallback —
-    // necessário para usuários cujo ChurchMember foi criado com o firebaseUid.
-    const activeChurchId = (user as any).activeChurchId;
-
-    let membership = activeChurchId
+    let membership = previousChurchId
       ? await (this.prisma as any).churchMember.findFirst({
-        where: { userId, churchId: activeChurchId, status: "ACTIVE" },
-        select: { role: true, status: true, churchId: true, extraPermissions: true },
+        where: {
+          userId: { in: userIds },
+          churchId: previousChurchId,
+          status: "ACTIVE",
+        },
+        select: memberSelect,
       })
       : null;
 
-    // Fallback: tenta pelo firebaseUid
-    if (!membership && user.firebaseUid && activeChurchId) {
-      membership = await (this.prisma as any).churchMember.findFirst({
-        where: { userId: user.firebaseUid, churchId: activeChurchId, status: "ACTIVE" },
-        select: { role: true, status: true, churchId: true, extraPermissions: true },
-      });
-    }
-
-    // Fallback 2: qualquer membership ativo (sem filtrar pela igreja)
     if (!membership) {
       membership = await (this.prisma as any).churchMember.findFirst({
-        where: {
-          OR: [
-            { userId, status: "ACTIVE" },
-            ...(user.firebaseUid ? [{ userId: user.firebaseUid, status: "ACTIVE" }] : []),
-          ],
-        },
-        select: { role: true, status: true, churchId: true, extraPermissions: true },
+        where: { userId: { in: userIds }, status: "ACTIVE" },
+        select: memberSelect,
         orderBy: { createdAt: "desc" },
       });
     }
 
-    this.log("getMe: membership resolved", membership);
+    const resolvedChurchId = membership?.churchId ?? null;
+
+    if (resolvedChurchId !== previousChurchId) {
+      await (this.prisma as any).user.update({
+        where: { id: userId },
+        data: { activeChurchId: resolvedChurchId },
+      });
+      (user as any).activeChurchId = resolvedChurchId;
+    }
+
+    // ── Solicitações pendentes e bloqueio (para o portão de igreja) ─────────
+    const churchSelect = {
+      id: true,
+      name: true,
+      city: true,
+      state: true,
+      logoUrl: true,
+      requiresApproval: true,
+      isPublic: true,
+    };
+
+    const pendingRows = resolvedChurchId
+      ? []
+      : await (this.prisma as any).churchMember.findMany({
+        where: { userId: { in: userIds }, status: "PENDING" },
+        select: { createdAt: true, church: { select: churchSelect } },
+        orderBy: { createdAt: "desc" },
+      });
+
+    const blockedRow =
+      !resolvedChurchId && !pendingRows.length
+        ? await (this.prisma as any).churchMember.findFirst({
+          where: { userId: { in: userIds }, status: "BLOCKED" },
+          select: { church: { select: churchSelect } },
+          orderBy: { updatedAt: "desc" },
+        })
+        : null;
+
+    const pendingChurches = pendingRows.map((row: any) => ({
+      ...row.church,
+      requestedAt: row.createdAt,
+    }));
+
+    const accessStatus = resolvedChurchId
+      ? "ACTIVE"
+      : pendingChurches.length
+        ? "PENDING"
+        : blockedRow
+          ? "BLOCKED"
+          : "NO_CHURCH";
+
+    this.log("getMe: access resolved", {
+      accessStatus,
+      activeChurchId: resolvedChurchId,
+      membership,
+    });
 
     return {
       ...user,
       membership: membership ?? null,
+      accessStatus,
+      pendingChurches,
+      blockedChurch: blockedRow?.church ?? null,
     };
   }
 
