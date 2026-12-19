@@ -8,6 +8,7 @@ import {
 } from "@nestjs/common";
 import { Prisma, ChurchMemberStatus, ChurchRole } from "@prisma/client";
 import { PrismaService } from "../prisma/prisma.service";
+import { NotificationsService } from "../notifications/notifications.service";
 import { CreateChurchDto } from "./dto/create-church.dto";
 import { UpdateChurchProfileDto } from "./dto/update-church-profile.dto";
 import { UpdateTerminologyDto } from "./dto/update-terminology.dto";
@@ -29,7 +30,37 @@ const TERMINOLOGY_ALLOWED_KEYS = new Set(Object.keys(TERMINOLOGY_DEFAULTS));
 
 @Injectable()
 export class ChurchesService {
-  constructor(private readonly prisma: PrismaService) { }
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly notifications: NotificationsService,
+  ) { }
+
+  // Avisa os admins (OWNER/ADMIN) sobre um pedido de entrada ou um novo membro.
+  // Fire-and-forget: falha de notificação nunca derruba a entrada na igreja.
+  private notifyAdminsAboutJoin(
+    church: { id: string; name: string },
+    userId: string,
+    status: ChurchMemberStatus,
+  ): void {
+    this.prisma.user
+      .findUnique({ where: { id: userId }, select: { name: true, email: true } })
+      .then((u) => {
+        const who = u?.name?.trim() || u?.email || "Uma pessoa";
+        const pending = status === ChurchMemberStatus.PENDING;
+        return this.notifications.notifyAdmins(church.id, {
+          type: "MEMBER_JOIN",
+          title: pending ? "Novo pedido de entrada" : "Novo membro na igreja",
+          body: pending
+            ? `${who} pediu para entrar em ${church.name}.`
+            : `${who} entrou em ${church.name}.`,
+          refType: pending ? "church_pending" : "member",
+          refId: pending ? church.id : userId,
+        });
+      })
+      .catch((err) =>
+        console.error("[ChurchesService] notifyAdminsAboutJoin =>", err?.message),
+      );
+  }
 
   // ===========================================================================
   // HELPERS
@@ -504,6 +535,8 @@ export class ChurchesService {
         });
       }
 
+      this.notifyAdminsAboutJoin(church, userId, membership.status);
+
       return membership;
     } catch (error) {
       if (
@@ -682,6 +715,27 @@ export class ChurchesService {
           activeChurchId: churchId,
         },
       });
+
+      if (membership.status === ChurchMemberStatus.PENDING) {
+        this.prisma.church
+          .findUnique({ where: { id: churchId }, select: { name: true } })
+          .then((church) =>
+            this.notifications.createOne({
+              userId: targetUserId,
+              churchId,
+              type: "SYSTEM",
+              title: "Seu acesso foi aprovado",
+              body: church?.name
+                ? `Bem-vindo(a) a ${church.name}! Toque para abrir o app.`
+                : "Bem-vindo(a)! Toque para abrir o app.",
+              refType: "church_approved",
+              refId: churchId,
+            }),
+          )
+          .catch((err) =>
+            console.error("[ChurchesService] notify approval =>", err?.message),
+          );
+      }
 
       return updated;
     } catch (error) {

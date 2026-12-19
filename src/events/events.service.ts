@@ -57,6 +57,25 @@ function findUserInBlocks(blocks: any, userId: string): string | null {
   return null;
 }
 
+// Mapa userId → função de quem está escalado nos blocos do evento.
+function collectPeopleFromBlocks(blocks: any): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!Array.isArray(blocks)) return out;
+  for (const block of blocks) {
+    const people = Array.isArray(block?.people) ? block.people : [];
+    for (const person of people) {
+      const uid = String(person?.userId || "").trim();
+      if (!uid || out.has(uid)) continue;
+      out.set(uid, String(person?.role || block?.title || "Participante").trim());
+    }
+  }
+  return out;
+}
+
+function formatDateLabelBR(label: string) {
+  return isISODate(label) ? label.split("-").reverse().join("/") : label;
+}
+
 // ─── Service ──────────────────────────────────────────────────────────────────
 
 @Injectable()
@@ -304,6 +323,57 @@ export class EventsService {
       );
   }
 
+  // ── Notificação de escala ─────────────────────────────────────────────────
+  //
+  // Avisa quem foi colocado nos blocos do evento (escala). Na edição, só quem
+  // entrou agora (previousBlocks) recebe, para não repetir o aviso a cada save.
+
+  private notifyScheduledPeople(
+    event: { id: string; title: string; dateLabel: string; timeLabel?: string | null; blocks: any },
+    churchId: string,
+    actorUserId: string | null,
+    previousBlocks: any = null,
+  ): void {
+    const current = collectPeopleFromBlocks(event.blocks);
+    const before = collectPeopleFromBlocks(previousBlocks);
+
+    const targets = [...current.entries()].filter(
+      ([uid]) => uid !== actorUserId && !before.has(uid),
+    );
+    if (!targets.length) return;
+
+    const when = [formatDateLabelBR(event.dateLabel), event.timeLabel]
+      .filter(Boolean)
+      .join(" às ");
+
+    this.prisma.churchMember
+      .findMany({
+        where: { churchId, status: "ACTIVE", userId: { in: targets.map(([uid]) => uid) } },
+        select: { userId: true },
+      })
+      .then((rows) => {
+        const active = new Set(rows.map((r) => r.userId));
+        return Promise.all(
+          targets
+            .filter(([uid]) => active.has(uid))
+            .map(([userId, role]) =>
+              this.notifications.createOne({
+                userId,
+                churchId,
+                type: 'SCHEDULE',
+                title: `Você foi escalado: ${role}`,
+                body: when ? `${event.title} · ${when}` : event.title,
+                refType: 'event',
+                refId: event.id,
+              }),
+            ),
+        );
+      })
+      .catch((err) =>
+        console.error('[EventsService] notifyScheduledPeople =>', err?.message),
+      );
+  }
+
   // ── createEvent ── ⚠️ ALTERADO: dispara notificação após salvar ──────────
 
   async createEvent(churchId: string, userId: string, dto: CreateEventDto) {
@@ -349,6 +419,7 @@ export class EventsService {
       churchId,
       userId,
     );
+    this.notifyScheduledPeople(created, churchId, userId);
 
     return this.mapEvent(created);
   }
@@ -400,7 +471,7 @@ export class EventsService {
 
     const existing = await this.prisma.event.findFirst({
       where: { id: eventId, churchId },
-      select: { id: true },
+      select: { id: true, blocks: true },
     });
     if (!existing) throw new NotFoundException("Evento não encontrado.");
 
@@ -438,6 +509,10 @@ export class EventsService {
         include: this.eventInclude,
       });
     });
+
+    if (dto.blocks !== undefined && result) {
+      this.notifyScheduledPeople(result, churchId, userId, existing.blocks);
+    }
 
     return this.mapEvent(result!);
   }

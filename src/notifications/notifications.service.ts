@@ -15,6 +15,16 @@ const DEFAULT_LIMIT = 40;
 const MAX_LIMIT = 100;
 const FCM_BATCH_SIZE = 500;
 
+// "Quarta-feira", "quarta", "Qua" → "qua". Sábado/Sabado → "sab".
+function dayKey(value: string) {
+  return String(value || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .trim()
+    .toLowerCase()
+    .slice(0, 3);
+}
+
 export interface CreateNotificationDto {
   userId: string;
   churchId?: string;
@@ -585,5 +595,86 @@ export class NotificationsService {
     return {
       deleted: result.count,
     };
+  }
+
+  // ── Lembrete de reunião de célula ───────────────────────────────────────
+  //
+  // Chamado uma vez por dia por um cron externo (POST /notifications/jobs/cell-reminders).
+  // Avisa membros, líder e vice das células cujo meetingDay é hoje (fuso de Brasília).
+  // Idempotente: se a célula já recebeu o lembrete nas últimas 18h, pula.
+
+  async sendCellMeetingReminders(now = new Date()) {
+    const weekday = new Intl.DateTimeFormat("pt-BR", {
+      weekday: "long",
+      timeZone: "America/Sao_Paulo",
+    }).format(now);
+    const todayKey = dayKey(weekday);
+
+    const cells = await this.prisma.cell.findMany({
+      where: { meetingDay: { not: null } },
+      select: {
+        id: true,
+        churchId: true,
+        name: true,
+        meetingDay: true,
+        meetingTime: true,
+        leader: { select: { userId: true } },
+        viceLeader: { select: { userId: true } },
+        members: { select: { member: { select: { userId: true } } } },
+      },
+    });
+
+    const since = new Date(now.getTime() - 18 * 60 * 60 * 1000);
+    let cellsNotified = 0;
+    let created = 0;
+
+    for (const cell of cells) {
+      if (dayKey(cell.meetingDay || "") !== todayKey) continue;
+
+      const already = await this.prisma.notification.findFirst({
+        where: {
+          type: "CELL_MEETING",
+          refType: "cell",
+          refId: cell.id,
+          createdAt: { gte: since },
+        },
+        select: { id: true },
+      });
+      if (already) continue;
+
+      const candidateIds = [
+        cell.leader?.userId,
+        cell.viceLeader?.userId,
+        ...cell.members.map((m) => m.member?.userId),
+      ].filter((v): v is string => !!v);
+      if (!candidateIds.length) continue;
+
+      const active = await this.prisma.churchMember.findMany({
+        where: {
+          churchId: cell.churchId,
+          status: "ACTIVE",
+          userId: { in: [...new Set(candidateIds)] },
+        },
+        select: { userId: true },
+      });
+
+      const payload = {
+        type: "CELL_MEETING" as NotificationType,
+        title: `Hoje tem reunião: ${cell.name}`,
+        body: cell.meetingTime
+          ? `Encontro às ${cell.meetingTime}. Te esperamos!`
+          : "Te esperamos no encontro de hoje!",
+        refType: "cell",
+        refId: cell.id,
+      };
+
+      for (const { userId } of active) {
+        await this.createOne({ userId, churchId: cell.churchId, ...payload });
+        created += 1;
+      }
+      if (active.length) cellsNotified += 1;
+    }
+
+    return { weekday, cellsNotified, created };
   }
 }
