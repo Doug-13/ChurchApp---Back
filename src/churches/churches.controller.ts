@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   Patch,
@@ -44,6 +45,20 @@ export class ChurchesController {
   @Post(":id/join")
   join(@Param("id") id: string, @Req() req: any) {
     return this.churches.join(id, req.user.id);
+  }
+
+  // ── Entrar por código (slug) — inclui igrejas privadas ───────────────────
+  @UseGuards(AuthGuard)
+  @Post("join-by-code")
+  joinByCode(@Body() body: { code?: string }, @Req() req: any) {
+    return this.churches.joinByCode(String(body?.code ?? ""), req.user.id);
+  }
+
+  // ── Cancelar a própria solicitação pendente ──────────────────────────────
+  @UseGuards(AuthGuard)
+  @Delete(":id/join")
+  cancelJoin(@Param("id") id: string, @Req() req: any) {
+    return this.churches.cancelJoinRequest(id, req.user.id);
   }
 
   // ── Admin: listar pendentes ───────────────────────────────────────────────
