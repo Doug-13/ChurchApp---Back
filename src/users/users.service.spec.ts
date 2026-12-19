@@ -126,6 +126,7 @@ describe('UsersService.deleteAccount', () => {
           Promise.resolve(where.role ? opts.otherOwners ?? 0 : opts.otherMembers ?? 0),
         ),
       },
+      church: { deleteMany: jest.fn().mockReturnValue('op') },
       event: op(), newsPost: op(), schedule: op(), cellMeeting: op(),
       repertoire: op(), song: op(), member: op(),
       $transaction: jest.fn().mockResolvedValue([]),
@@ -158,6 +159,21 @@ describe('UsersService.deleteAccount', () => {
     const prisma = prismaFor({ ownerOf: true, otherOwners: 1, otherMembers: 3 });
     const service = await build(prisma);
     await expect(service.deleteAccount('u1')).resolves.toEqual({ success: true });
+  });
+
+  it('apaga a igreja quando o dono é a única pessoa nela', async () => {
+    const prisma = prismaFor({ ownerOf: true, otherOwners: 0, otherMembers: 0 });
+    const service = await build(prisma);
+    await expect(service.deleteAccount('u1')).resolves.toEqual({ success: true });
+    expect(prisma.church.deleteMany).toHaveBeenCalledWith({ where: { id: { in: ['c1'] } } });
+    expect(prisma.$transaction.mock.calls[0][0]).toHaveLength(9);
+  });
+
+  it('não apaga a igreja se houver outro responsável', async () => {
+    const prisma = prismaFor({ ownerOf: true, otherOwners: 1, otherMembers: 3 });
+    const service = await build(prisma);
+    await service.deleteAccount('u1');
+    expect(prisma.church.deleteMany).not.toHaveBeenCalled();
   });
 
   it('conclui mesmo se a remoção de arquivos falhar', async () => {

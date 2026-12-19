@@ -864,6 +864,8 @@ export class UsersService {
   // ─── deleteAccount ───────────────────────────────────────────────────────────
   // Exclusão de conta pedida pelo próprio usuário (exigência da Google Play / LGPD).
   // 1. Bloqueia se ele for o único responsável (OWNER) de uma igreja com outros membros.
+  //    Se ele for a única pessoa ativa da igreja, a igreja inteira é apagada junto
+  //    (células, eventos, avisos, ministérios, escalas, repertórios e rol de membros).
   // 2. Apaga os dados pessoais no banco (vínculos, push, notificações) e desvincula
   //    o que ele criou (eventos, avisos, escalas), que continuam pertencendo à igreja.
   // 3. Remove os arquivos enviados por ele e o login no Firebase.
@@ -880,6 +882,8 @@ export class UsersService {
       select: { churchId: true, church: { select: { name: true } } },
     });
 
+    const orphanChurchIds: string[] = [];
+
     for (const o of ownerships) {
       const [otherOwners, otherMembers] = await Promise.all([
         this.prisma.churchMember.count({
@@ -894,9 +898,14 @@ export class UsersService {
           `Você é o único responsável pela igreja "${o.church?.name ?? ""}". Promova outra pessoa a responsável antes de excluir sua conta.`,
         );
       }
+      if (otherOwners === 0 && otherMembers === 0) orphanChurchIds.push(o.churchId);
     }
 
     await this.prisma.$transaction([
+      // Igreja sem mais ninguém: apaga tudo dela (as tabelas filhas caem em cascata).
+      ...(orphanChurchIds.length
+        ? [this.prisma.church.deleteMany({ where: { id: { in: orphanChurchIds } } })]
+        : []),
       this.prisma.event.updateMany({ where: { createdById: userId }, data: { createdById: null } }),
       this.prisma.newsPost.updateMany({ where: { createdById: userId }, data: { createdById: null } }),
       this.prisma.schedule.updateMany({ where: { createdById: userId }, data: { createdById: null } }),
