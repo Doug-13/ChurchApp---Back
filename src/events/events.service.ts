@@ -597,6 +597,79 @@ export class EventsService {
 
   // ── confirmAssignment (sem alteração) ─────────────────────────────────────
 
+  // Responsáveis = quem criou o evento, admins/donos da igreja e líderes
+  // (função com "líder", "coordenador" ou "responsável") dos ministérios da pessoa.
+  private notifyAssignmentResponse(
+    churchId: string,
+    eventId: string,
+    actorUserId: string,
+    roleName: string,
+    status: "CONFIRMED" | "DECLINED",
+    previousStatus: string | null,
+    ministryIds: string[],
+    notes?: string,
+  ): void {
+    (async () => {
+      const [event, actor, admins, ministryLeaders] = await Promise.all([
+        this.prisma.event.findFirst({
+          where: { id: eventId, churchId },
+          select: { title: true, dateLabel: true, timeLabel: true, createdById: true },
+        }),
+        this.prisma.user.findUnique({ where: { id: actorUserId }, select: { name: true } }),
+        this.prisma.churchMember.findMany({
+          where: { churchId, status: "ACTIVE", role: { in: ["OWNER", "ADMIN"] } },
+          select: { userId: true },
+        }),
+        ministryIds.length
+          ? this.prisma.ministryMember.findMany({
+              where: { ministryId: { in: ministryIds } },
+              select: { userId: true, roleName: true },
+            })
+          : Promise.resolve([] as { userId: string; roleName: string }[]),
+      ]);
+      if (!event) return;
+
+      const leaderRx = /l[ií]der|coordenad|respons/i;
+      const recipients = new Set<string>();
+      if (event.createdById) recipients.add(event.createdById);
+      admins.forEach((a) => recipients.add(a.userId));
+      ministryLeaders
+        .filter((m) => leaderRx.test(m.roleName || ""))
+        .forEach((m) => recipients.add(m.userId));
+      recipients.delete(actorUserId);
+      if (!recipients.size) return;
+
+      const who = actor?.name?.trim() || "Um membro";
+      const when = [formatDateLabelBR(event.dateLabel), event.timeLabel]
+        .filter(Boolean)
+        .join(" às ");
+      const title =
+        status === "DECLINED"
+          ? previousStatus === "CONFIRMED"
+            ? `${who} não poderá mais participar`
+            : `${who} recusou a escala`
+          : `${who} confirmou presença`;
+      const parts = [`${event.title}${when ? ` · ${when}` : ""}`, `Função: ${roleName}`];
+      if (notes?.trim()) parts.push(`Motivo: ${notes.trim()}`);
+
+      await Promise.all(
+        [...recipients].map((userId) =>
+          this.notifications.createOne({
+            userId,
+            churchId,
+            type: "SCHEDULE",
+            title,
+            body: parts.join("\n"),
+            refType: "event",
+            refId: eventId,
+          }),
+        ),
+      );
+    })().catch((err) =>
+      console.error("[EventsService] notifyAssignmentResponse =>", err?.message),
+    );
+  }
+
   async confirmAssignment(
     churchId: string,
     userId: string,
@@ -637,6 +710,11 @@ export class EventsService {
 
     const memberId = member?.id ?? userId;
 
+    const previous = await this.prisma.eventAssignment.findUnique({
+      where: { eventId_memberId: { eventId, memberId } },
+      select: { status: true },
+    });
+
     const upserted = await this.prisma.eventAssignment.upsert({
       where: { eventId_memberId: { eventId, memberId } },
       create: {
@@ -652,6 +730,20 @@ export class EventsService {
         notes: dto.notes ? String(dto.notes).trim() : null,
       },
     });
+
+    // Avisa os responsáveis quando alguém recusa ou muda a resposta.
+    if (dto.status === "DECLINED" || (previous && previous.status !== dto.status)) {
+      this.notifyAssignmentResponse(
+        churchId,
+        eventId,
+        userId,
+        roleName,
+        dto.status,
+        previous?.status ?? null,
+        userMinistries.map((m) => m.ministryId),
+        dto.notes,
+      );
+    }
 
     return {
       assignmentId: upserted.id,
