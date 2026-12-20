@@ -12,6 +12,8 @@ import { NotificationsService } from "../notifications/notifications.service";
 import { CreateChurchDto } from "./dto/create-church.dto";
 import { UpdateChurchProfileDto } from "./dto/update-church-profile.dto";
 import { UpdateTerminologyDto } from "./dto/update-terminology.dto";
+import { UpdateGivingDto } from "./dto/update-giving.dto";
+import { buildGivingInfo, buildGivingResponse, normalizePixKey, PixKeyType } from "./giving";
 
 // ─── Terminologia padrão — usada como fallback quando a chave não está salva ──
 const TERMINOLOGY_DEFAULTS: Record<string, string> = {
@@ -1301,6 +1303,98 @@ export class ChurchesService {
       }
 
       this.handlePrismaError(error, "Erro ao atualizar terminologia.");
+    }
+  }
+
+  // ===========================================================================
+  // GET GIVING (contribuição)
+  // GET /churches/:id/giving
+  // Qualquer membro ativo pode ler. Retorna também o "PIX copia e cola".
+  // ===========================================================================
+
+  async getGiving(churchId: string, requesterId: string) {
+    try {
+      await this.ensureActiveMember(churchId, requesterId);
+
+      const church = await this.prisma.church.findUnique({
+        where: { id: churchId },
+        select: { name: true, city: true, giving: true },
+      });
+
+      if (!church) {
+        throw new NotFoundException("Igreja não encontrada.");
+      }
+
+      return buildGivingResponse(church.giving, church.name, church.city);
+    } catch (error) {
+      if (
+        error instanceof ForbiddenException ||
+        error instanceof NotFoundException
+      ) {
+        throw error;
+      }
+
+      this.handlePrismaError(error, "Erro ao buscar dados de contribuição.");
+    }
+  }
+
+  // ===========================================================================
+  // UPDATE GIVING (contribuição)
+  // PUT /churches/:id/giving
+  // Somente OWNER/ADMIN. Substitui toda a configuração.
+  // ===========================================================================
+
+  private validatePixKey(key: string, type: PixKeyType) {
+    const k = normalizePixKey(key, type);
+    const ok =
+      (type === "CPF" && /^\d{11}$/.test(k)) ||
+      (type === "CNPJ" && /^\d{14}$/.test(k)) ||
+      (type === "EMAIL" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(k)) ||
+      (type === "PHONE" && /^\+\d{12,13}$/.test(k)) ||
+      (type === "RANDOM" && k.length >= 32 && k.length <= 36);
+
+    if (!ok) {
+      throw new BadRequestException("Chave PIX inválida para o tipo selecionado.");
+    }
+  }
+
+  async updateGiving(churchId: string, requesterId: string, dto: UpdateGivingDto) {
+    try {
+      await this.ensureAdmin(churchId, requesterId);
+
+      const pixKey = dto?.pix?.key?.trim();
+      const keyType = (dto?.pix?.keyType || "RANDOM") as PixKeyType;
+      if (pixKey) this.validatePixKey(pixKey, keyType);
+
+      // Normaliza (remove vazios, aplica limites) antes de salvar
+      const normalized = buildGivingInfo({
+        ...dto,
+        pix: dto?.pix ? { ...dto.pix, keyType } : null,
+      });
+
+      if (normalized.enabled && !normalized.pix && !normalized.bank && !normalized.otherInfo) {
+        throw new BadRequestException(
+          "Informe ao menos uma forma de contribuição (PIX, dados bancários ou outras informações).",
+        );
+      }
+
+      const updated = await this.prisma.church.update({
+        where: { id: churchId },
+        data: { giving: normalized as unknown as Prisma.InputJsonValue },
+        select: { name: true, city: true, giving: true },
+      });
+
+      return buildGivingResponse(updated.giving, updated.name, updated.city);
+    } catch (error) {
+      if (
+        error instanceof BadRequestException ||
+        error instanceof ForbiddenException ||
+        error instanceof NotFoundException
+      ) {
+        throw error;
+      }
+
+      this.handlePrismaError(error, "Erro ao salvar dados de contribuição.");
     }
   }
 }

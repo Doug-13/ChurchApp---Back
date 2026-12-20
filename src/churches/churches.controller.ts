@@ -6,6 +6,7 @@ import {
   Param,
   Patch,
   Post,
+  Put,
   Query,
   Req,
   UseGuards,
@@ -15,6 +16,7 @@ import { ChurchesService } from "./churches.service";
 import { CreateChurchDto } from "./dto/create-church.dto";
 import { UpdateChurchProfileDto } from "./dto/update-church-profile.dto";
 import { UpdateTerminologyDto } from "./dto/update-terminology.dto";
+import { UpdateGivingDto } from "./dto/update-giving.dto";
 
 @Controller("churches")
 export class ChurchesController {
@@ -141,6 +143,25 @@ export class ChurchesController {
     @Req() req: any,
   ) {
     return this.churches.updateTerminology(id, req.user.id, dto);
+  }
+
+  // ── Contribuição (dízimos e ofertas) ─────────────────────────────────────
+  // GET /churches/:id/giving — qualquer membro ativo (inclui "PIX copia e cola")
+  @UseGuards(AuthGuard)
+  @Get(":id/giving")
+  getGiving(@Param("id") id: string, @Req() req: any) {
+    return this.churches.getGiving(id, req.user.id);
+  }
+
+  // PUT /churches/:id/giving — somente OWNER/ADMIN; substitui a configuração
+  @UseGuards(AuthGuard)
+  @Put(":id/giving")
+  updateGiving(
+    @Param("id") id: string,
+    @Body() dto: UpdateGivingDto,
+    @Req() req: any,
+  ) {
+    return this.churches.updateGiving(id, req.user.id, dto);
   }
 
   // ── Buscar igreja por id ──────────────────────────────────────────────────

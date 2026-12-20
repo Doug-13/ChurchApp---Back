@@ -65,6 +65,9 @@ model Church {
   social           Json?
   terminology      Json?
 
+  // Informações para contribuição (PIX, dados bancários). Só exibição, sem processar pagamentos.
+  giving           Json?
+
   // Plano sem anúncios: liberado manualmente (Pix/boleto) ou por assinatura na Google Play.
   adFree       Boolean   @default(false)
   adFreeUntil  DateTime?
