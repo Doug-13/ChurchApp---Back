@@ -14,7 +14,7 @@ import { EventsService } from "./events.service";
 import { AuthGuard } from "../auth/auth.guard";
 import type { CreateEventDto } from "./dto/create-event.dto";
 import type { UpdateEventDto } from "./dto/update-event.dto";
-import type { UpsertEventStatisticsDto } from "./dto/upsert-event-statistics.dto";
+import { UpsertEventStatisticsDto } from "./dto/upsert-event-statistics.dto";
 
 @Controller("churches/:churchId/events")
 @UseGuards(AuthGuard)
