@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Logger,
   Param,
@@ -46,6 +47,19 @@ export class EventsController {
     const userId = req?.user?.id;
     this.logger.log(`PATCH /churches/${churchId}/events/${eventId} userId=${userId}`);
     return this.events.updateEvent(churchId, userId, eventId, dto);
+  }
+
+  // Exclui o evento com escala, estatísticas e visitantes. Só OWNER/ADMIN
+  // (ou quem tiver a permissão extra canDeleteEvent).
+  @Delete(":eventId")
+  async remove(
+    @Param("churchId") churchId: string,
+    @Param("eventId") eventId: string,
+    @Req() req: any,
+  ) {
+    const userId = req?.user?.id;
+    this.logger.log(`DELETE /churches/${churchId}/events/${eventId} userId=${userId}`);
+    return this.events.deleteEvent(churchId, userId, eventId);
   }
 
   // ── My assignments — MUST be before :eventId ──────────────────────────────────

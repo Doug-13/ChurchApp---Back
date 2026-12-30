@@ -461,12 +461,6 @@ export class ChurchesService {
 
       const church = await this.ensureChurchExists(churchId);
 
-      if (!church.acceptingMembers) {
-        throw new ForbiddenException(
-          "Esta igreja não está aceitando membros.",
-        );
-      }
-
       const existingMembership = await this.prisma.churchMember.findUnique({
         where: {
           churchId_userId: {
@@ -504,6 +498,12 @@ export class ChurchesService {
 
       if (existingMembership?.status === ChurchMemberStatus.PENDING) {
         return existingMembership;
+      }
+
+      if (!church.acceptingMembers) {
+        throw new ForbiddenException(
+          "Esta igreja não está aceitando membros.",
+        );
       }
 
       const status = church.requiresApproval
@@ -889,6 +889,58 @@ export class ChurchesService {
 
       this.handlePrismaError(error, "Erro ao bloquear membro.");
     }
+  }
+
+  // ===========================================================================
+  // BLOQUEADOS: LISTAR E DESBLOQUEAR
+  // ===========================================================================
+
+  async listBlocked(churchId: string, requesterId: string) {
+    await this.ensureAdmin(churchId, requesterId);
+
+    return this.prisma.churchMember.findMany({
+      where: { churchId, status: ChurchMemberStatus.BLOCKED },
+      orderBy: { updatedAt: "desc" },
+      select: {
+        id: true,
+        role: true,
+        status: true,
+        updatedAt: true,
+        user: { select: { id: true, name: true, email: true, photoUrl: true } },
+      },
+    });
+  }
+
+  async unblockMember(
+    churchId: string,
+    targetUserId: string,
+    requesterId: string,
+  ) {
+    const requester = await this.ensureAdmin(churchId, requesterId);
+
+    const target = await this.prisma.churchMember.findUnique({
+      where: { churchId_userId: { churchId, userId: targetUserId } },
+      select: { role: true, status: true },
+    });
+
+    if (!target || target.status !== ChurchMemberStatus.BLOCKED) {
+      throw new NotFoundException("Esta pessoa não está bloqueada nesta igreja.");
+    }
+
+    if (
+      target.role === ChurchRole.OWNER &&
+      requester.role !== ChurchRole.OWNER
+    ) {
+      throw new ForbiddenException(
+        "Apenas outro OWNER pode desbloquear um OWNER.",
+      );
+    }
+
+    return this.prisma.churchMember.update({
+      where: { churchId_userId: { churchId, userId: targetUserId } },
+      data: { status: ChurchMemberStatus.ACTIVE },
+      select: { id: true, userId: true, role: true, status: true },
+    });
   }
 
   // ===========================================================================

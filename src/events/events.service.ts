@@ -517,6 +517,28 @@ export class EventsService {
     return this.mapEvent(result!);
   }
 
+  // ── deleteEvent ───────────────────────────────────────────────────────────
+
+  async deleteEvent(churchId: string, userId: string, eventId: string) {
+    if (!userId) throw new ForbiddenException("Usuário não autenticado.");
+    const member = await this.prisma.churchMember.findFirst({
+      where: { churchId, userId, status: "ACTIVE" },
+      select: { role: true, extraPermissions: true },
+    });
+    if (!member) throw new ForbiddenException("Você não é membro ativo desta igreja.");
+    if (
+      !["OWNER", "ADMIN"].includes(member.role) &&
+      !this.readPermission(member.extraPermissions, "canDeleteEvent")
+    ) {
+      throw new ForbiddenException("Você não tem permissão para excluir eventos.");
+    }
+
+    // Escala, estatísticas e visitantes saem em cascata; repertórios ficam sem evento.
+    const { count } = await this.prisma.event.deleteMany({ where: { id: eventId, churchId } });
+    if (!count) throw new NotFoundException("Evento não encontrado.");
+    return { ok: true };
+  }
+
   // ── getMyAssignments (sem alteração) ──────────────────────────────────────
 
   async getMyAssignments(churchId: string, userId: string) {
@@ -708,7 +730,26 @@ export class EventsService {
       select: { id: true },
     });
 
-    const memberId = member?.id ?? userId;
+    // Quem ainda não tem cadastro no rol (Member) recebe um agora: a escala exige.
+    const memberId =
+      member?.id ??
+      (await (async () => {
+        const user = await this.prisma.user.findUnique({
+          where: { id: userId },
+          select: { name: true, email: true, phone: true, photoUrl: true },
+        });
+        const created = await this.prisma.member.create({
+          data: {
+            churchId,
+            userId,
+            fullName: user?.name?.trim() || user?.email || "Membro",
+            phone: user?.phone ?? null,
+            photoUrl: user?.photoUrl ?? null,
+          },
+          select: { id: true },
+        });
+        return created.id;
+      })());
 
     const previous = await this.prisma.eventAssignment.findUnique({
       where: { eventId_memberId: { eventId, memberId } },

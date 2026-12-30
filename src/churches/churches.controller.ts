@@ -103,6 +103,23 @@ export class ChurchesController {
     return this.churches.blockMember(id, targetUserId, req.user.id);
   }
 
+  // ── Admin: listar e desbloquear membros bloqueados ───────────────────────
+  @UseGuards(AuthGuard)
+  @Get(":id/blocked")
+  blocked(@Param("id") id: string, @Req() req: any) {
+    return this.churches.listBlocked(id, req.user.id);
+  }
+
+  @UseGuards(AuthGuard)
+  @Patch(":id/members/:userId/unblock")
+  unblock(
+    @Param("id") id: string,
+    @Param("userId") targetUserId: string,
+    @Req() req: any,
+  ) {
+    return this.churches.unblockMember(id, targetUserId, req.user.id);
+  }
+
   // ── Listar usuários ativos da igreja (para dropdowns no app) ─────────────
   @UseGuards(AuthGuard)
   @Get(":id/users")
