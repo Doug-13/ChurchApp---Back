@@ -338,11 +338,16 @@ export class UsersService {
   }
 
   // ─── Aceite da política e dos termos ────────────────────────────────────────
-  // TERMS_VERSION (ex.: "2027-01") liga o aceite. Sem ela, consent é null e o
-  // app e o site não pedem nada. Mudar o valor pede um novo aceite a todos.
+  // A versão é a data de vigência publicada no site. Mudar o valor pede um novo
+  // aceite a todos. TERMS_VERSION troca a versão sem novo código e, vazia,
+  // desliga o aceite: consent fica null e o app e o site não pedem nada.
+
+  private termsVersion() {
+    return (process.env.TERMS_VERSION ?? "2026-12-31").trim();
+  }
 
   private async getConsent(userId: string) {
-    const version = (process.env.TERMS_VERSION || "").trim();
+    const version = this.termsVersion();
     if (!version) return null;
     const row = await this.prisma.userConsent.findUnique({
       where: { userId_version: { userId, version } },
@@ -352,7 +357,7 @@ export class UsersService {
   }
 
   async acceptTerms(userId: string, version: string) {
-    const current = (process.env.TERMS_VERSION || "").trim();
+    const current = this.termsVersion();
     if (!current || version !== current) {
       throw new BadRequestException(
         "Os termos foram atualizados. Abra o app de novo para ler a versão atual.",

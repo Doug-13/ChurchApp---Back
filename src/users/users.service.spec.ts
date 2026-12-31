@@ -182,7 +182,12 @@ describe('UsersService — aceite dos termos', () => {
   });
   afterEach(() => { delete process.env.TERMS_VERSION; });
 
-  it('sem TERMS_VERSION não consulta nem pede aceite', async () => {
+  it('sem TERMS_VERSION usa a versão publicada', async () => {
+    expect((await (await build(prismaFor(null))).getMe('u1')).consent).toEqual({ version: '2026-12-31', acceptedAt: null });
+  });
+
+  it('com TERMS_VERSION vazia não consulta nem pede aceite', async () => {
+    process.env.TERMS_VERSION = '';
     const prisma = prismaFor(null);
     const me = await (await build(prisma)).getMe('u1');
     expect(me.consent).toBeNull();
