@@ -8,6 +8,7 @@ import {
 import { PrismaService } from "../prisma/prisma.service";
 import { FilesService } from "../files/files.service";
 import { admin, initFirebaseAdmin } from "../auth/firebase-admin";
+import { canViewPeople, isMinor } from "../people/people.rules";
 import { isAdFreeActive, isPlatformAdmin } from "../billing/ad-free";
 
 // ─── Constantes de permissões ─────────────────────────────────────────────────
@@ -451,8 +452,19 @@ export class UsersService {
 
     this.log("getChurchMembers: churchMembers count", churchMembers.length);
 
+    // Pessoas sem conta: só a liderança vê. Elas não aceitaram a política do app
+    // e podem ser crianças.
+    const requester = await this.prisma.churchMember.findFirst({
+      where: { churchId, userId, status: "ACTIVE" },
+      select: { role: true, extraPermissions: true },
+    });
+
     const legacyMembers = await (this.prisma as any).member.findMany({
-      where: { churchId },
+      where: {
+        churchId,
+        status: "ACTIVE",
+        ...(canViewPeople(requester) ? {} : { userId: { not: null } }),
+      },
       select: {
         id: true,
         churchId: true,
@@ -460,6 +472,8 @@ export class UsersService {
         fullName: true,
         phone: true,
         photoUrl: true,
+        email: true,
+        birthday: true,
         user: {
           select: {
             id: true,
@@ -494,6 +508,7 @@ export class UsersService {
         photoUrl: cm.user?.photoUrl || null,
         birthday: cm.user?.birthday ?? null,
         birthDate: cm.user?.birthday ?? null,
+        hasAccount: true,
         role: cm.role || "MEMBER",
         extraPermissions: cm.extraPermissions ?? {},
         status: cm.status || "ACTIVE",
@@ -511,11 +526,13 @@ export class UsersService {
         userId: uid,
         name: lm.user?.name || lm.fullName || "Membro sem nome",
         fullName: lm.user?.name || lm.fullName || "Membro sem nome",
-        email: lm.user?.email || null,
+        email: lm.user?.email || lm.email || null,
         phone: lm.user?.phone || lm.phone || null,
         photoUrl: lm.user?.photoUrl || lm.photoUrl || null,
-        birthday: lm.user?.birthday ?? null,
-        birthDate: lm.user?.birthday ?? null,
+        birthday: lm.user?.birthday ?? lm.birthday ?? null,
+        birthDate: lm.user?.birthday ?? lm.birthday ?? null,
+        hasAccount: !!uid,
+        isMinor: !uid && isMinor(lm.birthday),
         role: "MEMBER",
         extraPermissions: {},
         status: "ACTIVE",
@@ -940,6 +957,7 @@ export class UsersService {
         where: { userId },
         data: { userId: null, fullName: "Membro removido", phone: null, photoUrl: null, status: "INACTIVE" },
       }),
+      this.prisma.member.updateMany({ where: { registeredById: userId }, data: { registeredById: null } }),
       this.prisma.user.delete({ where: { id: userId } }),
     ]);
 

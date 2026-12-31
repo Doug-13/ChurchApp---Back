@@ -6,6 +6,7 @@ import {
   NotFoundException,
 } from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service";
+import { isMinor } from "../people/people.rules";
 import { CreateCellDto } from "./dto/create-cell.dto";
 import { UpdateCellDto } from "./dto/update-cell.dto";
 import { CreateCellMeetingDto } from "./dto/create-cell-meeting.dto";
@@ -272,14 +273,41 @@ export class CellsService {
     };
   }
 
+  // Quem não cuida da célula não vê crianças sem conta nem o contato de quem não tem conta.
+  private protectMembers(members: any[], canManage: boolean) {
+    return members
+      .filter((m) => m && (canManage || m.userId || !isMinor(m.birthday)))
+      .map(({ birthday: _birthday, ...m }) =>
+        canManage || m.userId ? m : { ...m, phone: null },
+      );
+  }
+
+  // A igreja toda vê quem lidera, mas não o telefone de quem não tem conta.
+  private publicLeader(leader: any) {
+    const member = this.normalizeMemberForClient(leader);
+    return member && !member.userId ? { ...member, phone: null } : member;
+  }
+
+  private async assertAdultLeaders(ids: (string | null | undefined)[]) {
+    const leaders = await this.prisma.member.findMany({
+      where: { id: { in: ids.filter((id): id is string => !!id) }, userId: null },
+      select: { birthday: true },
+    });
+    if (leaders.some((l) => isMinor(l.birthday))) {
+      throw new BadRequestException(
+        "Líder e vice precisam ter 18 anos ou mais.",
+      );
+    }
+  }
+
   private normalizeCellForClient(cell: any) {
     if (!cell) return cell;
 
     return {
       ...cell,
       membersCount: cell._count?.members ?? cell.membersCount ?? 0,
-      leader: this.normalizeMemberForClient(cell.leader),
-      viceLeader: this.normalizeMemberForClient(cell.viceLeader),
+      leader: this.publicLeader(cell.leader),
+      viceLeader: this.publicLeader(cell.viceLeader),
     };
   }
 
@@ -354,6 +382,8 @@ export class CellsService {
       );
     }
 
+    await this.assertAdultLeaders([leaderMemberId, viceLeaderMemberId]);
+
     // template normalize
     const photoUrl = dto.photoUrl ?? null;
     const templateColor = dto.templateColor ?? null;
@@ -410,6 +440,7 @@ export class CellsService {
                 userId: true,
                 fullName: true,
                 phone: true,
+                birthday: true,
                 photoUrl: true,
                 status: true,
                 user: {
@@ -428,15 +459,16 @@ export class CellsService {
     });
 
     if (!cell) throw new NotFoundException("Célula não encontrada.");
-    await this.requireMembership(userId, cell.churchId);
+    const canManage = await this.canManageCell(userId, cell);
 
     const normalized = this.normalizeCellForClient(cell);
 
     return {
       ...normalized,
-      members: cell.members
-        .map((x) => this.normalizeMemberForClient(x.member))
-        .filter(Boolean),
+      members: this.protectMembers(
+        cell.members.map((x) => this.normalizeMemberForClient(x.member)),
+        canManage,
+      ),
     };
   }
 
@@ -483,6 +515,8 @@ export class CellsService {
         "Líder e Vice-líder não podem ser a mesma pessoa.",
       );
     }
+
+    await this.assertAdultLeaders([leaderMemberId, viceLeaderMemberId]);
 
     const photoUrl =
       dto.photoUrl === undefined
@@ -557,11 +591,11 @@ export class CellsService {
   async listCellMembers(userId: string, cellId: string) {
     const cell = await this.prisma.cell.findUnique({
       where: { id: cellId },
-      select: { id: true, churchId: true },
+      select: { id: true, churchId: true, leaderId: true, viceLeaderId: true },
     });
     if (!cell) throw new NotFoundException("Célula não encontrada.");
 
-    await this.requireMembership(userId, cell.churchId);
+    const canManage = await this.canManageCell(userId, cell);
 
     const links = await this.prisma.cellMember.findMany({
       where: { cellId },
@@ -574,6 +608,7 @@ export class CellsService {
             userId: true,
             fullName: true,
             phone: true,
+            birthday: true,
             photoUrl: true,
             status: true,
             user: {
@@ -589,9 +624,10 @@ export class CellsService {
       },
     });
 
-    return links
-      .map((x) => this.normalizeMemberForClient(x.member))
-      .filter(Boolean);
+    return this.protectMembers(
+      links.map((x) => this.normalizeMemberForClient(x.member)),
+      canManage,
+    );
   }
 
   async addMember(userId: string, cellId: string, memberId: string) {
@@ -826,10 +862,10 @@ export class CellsService {
   async getMeeting(userId: string, cellId: string, meetingId: string) {
     const cell = await this.prisma.cell.findUnique({
       where: { id: cellId },
-      select: { id: true, churchId: true },
+      select: { id: true, churchId: true, leaderId: true, viceLeaderId: true },
     });
     if (!cell) throw new NotFoundException("Célula não encontrada.");
-    await this.requireMembership(userId, cell.churchId);
+    const canManage = await this.canManageCell(userId, cell);
 
     const meeting = await this.prisma.cellMeeting.findFirst({
       where: { id: meetingId, cellId },
@@ -845,6 +881,8 @@ export class CellsService {
             member: {
               select: {
                 id: true,
+                userId: true,
+                birthday: true,
                 fullName: true,
                 phone: true,
                 photoUrl: true,
@@ -868,7 +906,13 @@ export class CellsService {
 
     if (!meeting) throw new NotFoundException("Relatório não encontrado.");
 
-    return meeting;
+    return {
+      ...meeting,
+      presences: meeting.presences.flatMap((p) => {
+        const [member] = this.protectMembers([p.member], canManage);
+        return member ? [{ ...p, member }] : [];
+      }),
+    };
   }
 
   // ===========================================================================

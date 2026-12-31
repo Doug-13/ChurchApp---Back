@@ -124,6 +124,19 @@ model Member {
   createdAt DateTime     @default(now())
   updatedAt DateTime     @updatedAt
 
+  // Só para quem não tem conta (userId nulo). Com conta, valem os dados de User.
+  email          String?   @db.VarChar(160)
+  birthday       DateTime?
+  street         String?   @db.VarChar(120)
+  number         String?   @db.VarChar(20)
+  neighborhood   String?   @db.VarChar(80)
+  city           String?   @db.VarChar(80)
+  guardianName   String?   @db.VarChar(120)
+  guardianPhone  String?   @db.VarChar(40)
+  // Quando a liderança declarou ter o consentimento, e quem declarou (User.id).
+  consentAt      DateTime?
+  registeredById String?
+
   leaderOfCells       Cell[]                @relation("CellLeader")
   viceLeaderOfCells   Cell[]                @relation("CellViceLeader")
   meetingPresences    CellMeetingPresence[]

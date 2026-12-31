@@ -6,6 +6,7 @@ import { AppController } from './app.controller';
 import { AppService } from './app.service';
 
 import { UsersModule } from './users/users.module';
+import { PeopleModule } from './people/people.module';
 import { ChurchesModule } from './churches/churches.module';
 import { MinistriesModule } from './ministries/ministries.module';
 import { EventsModule } from './events/events.module';
@@ -34,6 +35,7 @@ import { BillingModule } from './billing/billing.module';
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: 120 }]),
 
     UsersModule,
+    PeopleModule,
     ChurchesModule,
     MinistriesModule,
     EventsModule,
