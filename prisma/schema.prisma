@@ -32,6 +32,7 @@ model User {
   newsCreated         NewsPost[]       @relation("NewsCreatedBy")
   notifications       Notification[]   @relation("UserNotifications")
   pushDevices         PushDevice[]
+  consents            UserConsent[]
   schedulesCreated    Schedule[]       @relation("ScheduleCreatedBy")
   repertoiresCreated  Repertoire[]     @relation("RepertoireCreatedBy")
   songsCreated        Song[]           @relation("SongCreatedBy")
@@ -283,6 +284,18 @@ model PushDevice {
 
   @@index([userId])
   @@index([userId, active])
+}
+
+// Aceite da Política de Privacidade e dos Termos de Uso, por versão do texto.
+model UserConsent {
+  id         String   @id @default(cuid())
+  userId     String
+  version    String   @db.VarChar(20)
+  acceptedAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, version])
 }
 
 model Ministry {

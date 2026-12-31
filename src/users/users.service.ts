@@ -322,6 +322,7 @@ export class UsersService {
 
     return {
       ...user,
+      consent: await this.getConsent(userId),
       membership: membership ?? null,
       // Só controla a exibição do painel no app; as rotas conferem de novo.
       isPlatformAdmin: isPlatformAdmin(user.email),
@@ -334,6 +335,37 @@ export class UsersService {
       pendingChurches,
       blockedChurch: blockedRow?.church ?? null,
     };
+  }
+
+  // ─── Aceite da política e dos termos ────────────────────────────────────────
+  // TERMS_VERSION (ex.: "2027-01") liga o aceite. Sem ela, consent é null e o
+  // app e o site não pedem nada. Mudar o valor pede um novo aceite a todos.
+
+  private async getConsent(userId: string) {
+    const version = (process.env.TERMS_VERSION || "").trim();
+    if (!version) return null;
+    const row = await this.prisma.userConsent.findUnique({
+      where: { userId_version: { userId, version } },
+      select: { acceptedAt: true },
+    });
+    return { version, acceptedAt: row?.acceptedAt ?? null };
+  }
+
+  async acceptTerms(userId: string, version: string) {
+    const current = (process.env.TERMS_VERSION || "").trim();
+    if (!current || version !== current) {
+      throw new BadRequestException(
+        "Os termos foram atualizados. Abra o app de novo para ler a versão atual.",
+      );
+    }
+    // Repetir o aceite mantém a data do primeiro.
+    const row = await this.prisma.userConsent.upsert({
+      where: { userId_version: { userId, version } },
+      create: { userId, version },
+      update: {},
+      select: { version: true, acceptedAt: true },
+    });
+    return row;
   }
 
   // ─── updateMe ───────────────────────────────────────────────────────────────

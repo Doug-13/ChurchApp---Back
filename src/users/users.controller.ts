@@ -6,6 +6,7 @@ import {
   Get,
   Param,
   Patch,
+  Post,
   Put,
   Req,
   UseGuards,
@@ -13,6 +14,7 @@ import {
 import { AuthGuard } from "../auth/auth.guard";
 import { UsersService } from "./users.service";
 import { UpdateMeDto } from "./dto/update-me.dto";
+import { AcceptTermsDto } from "./dto/accept-terms.dto";
 import { UpdatePermissionsDto } from "./dto/update-permissions.dto";
 
 @Controller("users")
@@ -40,6 +42,15 @@ export class UsersController {
     const updated = await this.usersService.updateMe(req.user?.id, dto);
     req.user = updated;
     return updated;
+  }
+
+  // ── POST /users/me/consent ─────────────────────────────────────────────────
+  // Registra o aceite da Política de Privacidade e dos Termos de Uso.
+  // Body: { version } — a versão recebida em GET /users/me (consent.version).
+
+  @Post("me/consent")
+  async acceptTerms(@Req() req: any, @Body() dto: AcceptTermsDto) {
+    return this.usersService.acceptTerms(req.user.id, dto.version);
   }
 
   // ── DELETE /users/me ───────────────────────────────────────────────────────

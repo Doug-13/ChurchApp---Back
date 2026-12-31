@@ -5,7 +5,7 @@ jest.mock('../auth/firebase-admin', () => ({
 const mockDeleteUser = jest.fn().mockResolvedValue(undefined);
 const mockFiles = { deleteUserFiles: jest.fn().mockResolvedValue(0) };
 
-import { ForbiddenException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { PrismaService } from '../prisma/prisma.service';
 import { FilesService } from '../files/files.service';
@@ -167,5 +167,40 @@ describe('UsersService.deleteAccount', () => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
     await expect(service.deleteAccount('u1')).resolves.toEqual({ success: true });
     expect(mockDeleteUser).toHaveBeenCalled();
+  });
+});
+
+describe('UsersService — aceite dos termos', () => {
+  const acceptedAt = new Date('2027-01-02');
+  const prismaFor = (row: any) => ({
+    user: { findUnique: jest.fn().mockResolvedValue({ id: 'u1', firebaseUid: 'fb1', activeChurchId: null }) },
+    churchMember: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]) },
+    userConsent: {
+      findUnique: jest.fn().mockResolvedValue(row),
+      upsert: jest.fn().mockResolvedValue({ version: 'v1', acceptedAt }),
+    },
+  });
+  afterEach(() => { delete process.env.TERMS_VERSION; });
+
+  it('sem TERMS_VERSION não consulta nem pede aceite', async () => {
+    const prisma = prismaFor(null);
+    const me = await (await build(prisma)).getMe('u1');
+    expect(me.consent).toBeNull();
+    expect(prisma.userConsent.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('informa se a versão atual já foi aceita', async () => {
+    process.env.TERMS_VERSION = 'v1';
+    expect((await (await build(prismaFor(null))).getMe('u1')).consent).toEqual({ version: 'v1', acceptedAt: null });
+    expect((await (await build(prismaFor({ acceptedAt }))).getMe('u1')).consent).toEqual({ version: 'v1', acceptedAt });
+  });
+
+  it('grava o aceite só da versão atual', async () => {
+    process.env.TERMS_VERSION = 'v1';
+    const prisma = prismaFor(null);
+    const service = await build(prisma);
+    await expect(service.acceptTerms('u1', 'v0')).rejects.toBeInstanceOf(BadRequestException);
+    expect(prisma.userConsent.upsert).not.toHaveBeenCalled();
+    await expect(service.acceptTerms('u1', 'v1')).resolves.toEqual({ version: 'v1', acceptedAt });
   });
 });
