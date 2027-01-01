@@ -110,6 +110,66 @@ describe('UsersService.updateMemberPermissions', () => {
   });
 });
 
+describe('UsersService.updateMember', () => {
+  const profile = {
+    id: 'target', activeChurchId: 'church-1', firebaseUid: 'fb',
+    email: 'ana@x.com', name: 'Ana', phone: '519', street: null,
+    number: null, neighborhood: null, city: null,
+  };
+  // O que o app envia: o formulário inteiro, mesmo mudando só o cargo.
+  const form = { name: 'Ana', email: 'Ana@x.com', phone: '519', status: 'ACTIVE' };
+
+  function prismaFor(requesterRole: string, targetRole: string) {
+    const prisma: any = makePrisma({ requesterRole, targetRole, ownerCount: 2 });
+    prisma.user.findUnique.mockResolvedValue(profile);
+    prisma.user.update = jest.fn().mockResolvedValue({});
+    const find = prisma.churchMember.findFirst;
+    prisma.churchMember.findFirst = jest.fn(async (args: any) => {
+      const row = await find(args);
+      return row && { ...row, userId: args.where.userId };
+    });
+    return prisma;
+  }
+
+  it.each(['ADMIN', 'OWNER'])('OWNER promove um membro a %s', async (role) => {
+    const prisma = prismaFor('OWNER', 'MEMBER');
+    await (await build(prisma)).updateMember('requester', 'target', { ...form, role } as any);
+    expect(prisma.churchMember.update).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'cm-target' }, data: { role, extraPermissions: null } }),
+    );
+    expect(prisma.user.update).not.toHaveBeenCalled();
+  });
+
+  it('sem mudar o cargo, grava só o que mudou e mantém as permissões', async () => {
+    const prisma = prismaFor('ADMIN', 'LEADER');
+    await (await build(prisma)).updateMember('requester', 'target', {
+      ...form, role: 'LEADER', city: 'Canoas',
+    } as any);
+    expect(prisma.churchMember.update).not.toHaveBeenCalled();
+    expect(prisma.user.update).toHaveBeenCalledWith({
+      where: { id: 'target' }, data: { city: 'Canoas' },
+    });
+  });
+
+  it.each([
+    ['LEADER edita', 'LEADER', 'MEMBER', {}],
+    ['MEMBER edita', 'MEMBER', 'MEMBER', {}],
+    ['ADMIN promove a OWNER', 'ADMIN', 'MEMBER', { role: 'OWNER' }],
+    ['ADMIN edita OWNER', 'ADMIN', 'OWNER', {}],
+    ['troca de e-mail', 'OWNER', 'MEMBER', { email: 'outro@x.com' }],
+    ['inativação', 'OWNER', 'MEMBER', { status: 'INACTIVE' }],
+    ['observações', 'OWNER', 'MEMBER', { notes: 'texto' }],
+  ])('recusa sem gravar nada: %s', async (_n, requester, target, extra) => {
+    const prisma = prismaFor(requester, target);
+    const service = await build(prisma);
+    await expect(
+      service.updateMember('requester', 'target', { ...form, name: 'Outro', ...extra } as any),
+    ).rejects.toThrow();
+    expect(prisma.churchMember.update).not.toHaveBeenCalled();
+    expect(prisma.user.update).not.toHaveBeenCalled();
+  });
+});
+
 describe('UsersService.deleteAccount', () => {
   function prismaFor(opts: { ownerOf?: boolean; otherOwners?: number; otherMembers?: number }) {
     const op = () => ({ updateMany: jest.fn().mockReturnValue('op') });

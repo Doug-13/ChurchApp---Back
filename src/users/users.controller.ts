@@ -15,6 +15,7 @@ import { AuthGuard } from "../auth/auth.guard";
 import { UsersService } from "./users.service";
 import { UpdateMeDto } from "./dto/update-me.dto";
 import { AcceptTermsDto } from "./dto/accept-terms.dto";
+import { UpdateMemberDto } from "./dto/update-member.dto";
 import { UpdatePermissionsDto } from "./dto/update-permissions.dto";
 
 @Controller("users")
@@ -104,6 +105,19 @@ export class UsersController {
       targetUserId,
       dto,
     );
+  }
+
+  // ── PATCH /users/members/:userId ───────────────────────────────────────────
+  // Tela "Editar membro" do app: dados pessoais e cargo.
+  // Requer role ADMIN ou OWNER; o cargo segue as mesmas regras da rota acima.
+
+  @Patch("members/:userId")
+  async updateMember(
+    @Req() req: any,
+    @Param("userId") targetUserId: string,
+    @Body() dto: UpdateMemberDto,
+  ) {
+    return this.usersService.updateMember(req.user.id, targetUserId, dto);
   }
 
   // ── GET /users/me/dashboard ────────────────────────────────────────────────

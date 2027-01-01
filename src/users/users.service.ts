@@ -8,6 +8,7 @@ import {
 import { PrismaService } from "../prisma/prisma.service";
 import { FilesService } from "../files/files.service";
 import { admin, initFirebaseAdmin } from "../auth/firebase-admin";
+import { UpdateMemberDto } from "./dto/update-member.dto";
 import { isAdFreeActive, isPlatformAdmin } from "../billing/ad-free";
 
 // ─── Constantes de permissões ─────────────────────────────────────────────────
@@ -760,15 +761,17 @@ export class UsersService {
     };
   }
 
-  // ─── updateMemberPermissions ─────────────────────────────────────────────────
+  // ─── loadManagedMember ───────────────────────────────────────────────────────
+  // Confere se quem pede é ADMIN ou OWNER e acha o vínculo do membro na igreja ativa.
 
-  async updateMemberPermissions(
+  private async loadManagedMember(
     requesterId: string,
     targetUserId: string,
-    data: { role: string; extraPermissions?: Record<string, boolean> },
-  ): Promise<{ success: true; role: string; extraPermissions: Record<string, boolean> }> {
-    this.log("updateMemberPermissions: start", { requesterId, targetUserId, data });
-
+  ): Promise<{
+    churchId: string;
+    requesterRole: string;
+    targetMembership: { id: string; role: string; userId: string };
+  }> {
     // 1. Resolve a igreja ativa do requester
     const requester = await (this.prisma as any).user.findUnique({
       where: { id: requesterId },
@@ -793,7 +796,7 @@ export class UsersService {
         }))?.role ?? null
         : null);
 
-    this.log("updateMemberPermissions: requesterRole", requesterRole);
+    this.log("loadManagedMember: requesterRole", requesterRole);
 
     if (!requesterRole || !MANAGER_ROLES.includes(requesterRole)) {
       throw new ForbiddenException(
@@ -808,7 +811,7 @@ export class UsersService {
 
     let targetMembership = await (this.prisma as any).churchMember.findFirst({
       where: { userId: targetUserId, churchId, status: "ACTIVE" },
-      select: { id: true, role: true },
+      select: { id: true, role: true, userId: true },
     });
 
     // Fallback: tenta resolver como Member.id (tabela legada)
@@ -819,10 +822,10 @@ export class UsersService {
       });
 
       if (legacyMember?.userId) {
-        this.log("updateMemberPermissions: resolving via legacy Member.userId", legacyMember.userId);
+        this.log("loadManagedMember: resolving via legacy Member.userId", legacyMember.userId);
         targetMembership = await (this.prisma as any).churchMember.findFirst({
           where: { userId: legacyMember.userId, churchId, status: "ACTIVE" },
-          select: { id: true, role: true },
+          select: { id: true, role: true, userId: true },
         });
       }
     }
@@ -830,6 +833,87 @@ export class UsersService {
     if (!targetMembership) {
       throw new NotFoundException("Membro não encontrado nesta igreja.");
     }
+
+    return { churchId, requesterRole, targetMembership };
+  }
+
+  // ─── updateMember ────────────────────────────────────────────────────────────
+
+  async updateMember(requesterId: string, targetUserId: string, dto: UpdateMemberDto) {
+    const { requesterRole, targetMembership } = await this.loadManagedMember(
+      requesterId,
+      targetUserId,
+    );
+
+    if (requesterRole === "ADMIN" && targetMembership.role === "OWNER") {
+      throw new ForbiddenException(
+        "Apenas o responsável pode alterar os dados de outro responsável.",
+      );
+    }
+
+    // O app responde "Dados salvos" para o formulário todo, então o que não pode
+    // ser gravado é recusado com explicação, e não ignorado.
+    if (dto.status === "INACTIVE") {
+      throw new BadRequestException(
+        "Não é possível inativar um membro por esta tela.",
+      );
+    }
+    if (dto.notes?.trim()) {
+      throw new BadRequestException(
+        "As observações internas ainda não podem ser salvas. Apague o texto e salve de novo.",
+      );
+    }
+
+    const userId = targetMembership.userId;
+    const current = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        email: true, name: true, phone: true,
+        street: true, number: true, neighborhood: true, city: true,
+      },
+    });
+    if (!current) throw new NotFoundException("Usuário não encontrado.");
+
+    const sameEmail = (v?: string | null) => (v ?? "").trim().toLowerCase();
+    if (dto.email && sameEmail(dto.email) !== sameEmail(current.email)) {
+      throw new BadRequestException(
+        "O e-mail é o login da pessoa e não pode ser alterado por aqui.",
+      );
+    }
+
+    const changes: Record<string, string> = {};
+    for (const key of ["name", "phone", "street", "number", "neighborhood", "city"] as const) {
+      const value = dto[key];
+      if (value !== undefined && value !== null && value !== (current[key] ?? "")) {
+        changes[key] = value;
+      }
+    }
+
+    // O cargo vem primeiro: se for recusado, nada é gravado. Sem mudança de cargo,
+    // as permissões extras da pessoa são mantidas.
+    if (dto.role && dto.role !== targetMembership.role) {
+      await this.updateMemberPermissions(requesterId, userId, { role: dto.role });
+    }
+
+    if (Object.keys(changes).length > 0) {
+      await this.prisma.user.update({ where: { id: userId }, data: changes });
+    }
+
+    return this.getMemberFull(requesterId, userId);
+  }
+
+  // ─── updateMemberPermissions ─────────────────────────────────────────────────
+
+  async updateMemberPermissions(
+    requesterId: string,
+    targetUserId: string,
+    data: { role: string; extraPermissions?: Record<string, boolean> },
+  ): Promise<{ success: true; role: string; extraPermissions: Record<string, boolean> }> {
+    this.log("updateMemberPermissions: start", { requesterId, targetUserId, data });
+
+    // 1 a 3. Igreja ativa, role de quem pede e vínculo do membro
+    const { churchId, requesterRole, targetMembership } =
+      await this.loadManagedMember(requesterId, targetUserId);
 
     // 4. Proteção hierárquica
     const requesterWeight = ROLE_WEIGHT[requesterRole] ?? 0;
