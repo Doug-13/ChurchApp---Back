@@ -8,8 +8,8 @@ import {
 import { PrismaService } from "../prisma/prisma.service";
 import { FilesService } from "../files/files.service";
 import { admin, initFirebaseAdmin } from "../auth/firebase-admin";
-import { UpdateMemberDto } from "./dto/update-member.dto";
 import { isAdFreeActive, isPlatformAdmin } from "../billing/ad-free";
+import { UpdateMemberDto } from "./dto/update-member.dto";
 
 // ─── Constantes de permissões ─────────────────────────────────────────────────
 
